@@ -11,6 +11,7 @@ import chess.pgn
 import chess.svg
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
+from bots import BOT_CHOOSERS, choose_move
 
 DATABASE_PATH = Path(__file__).with_name("hikachu.sqlite3")
 MAX_GAME_LENGTH = 512
@@ -31,14 +32,23 @@ class MoveRequest(BaseModel):
 
 
 class GameCreateRequest(BaseModel):
-    white: Literal["human", "bot"]
-    black: Literal["human", "bot"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo"]
 
 
 class GameMoveRequest(BaseModel):
     source: str
     destination: str
     promotion: Literal["q", "r", "b", "n"] | None = None
+
+
+class BotPositionRequest(BaseModel):
+    fen: str
+    history: list[str] = Field(default_factory=list)
+
+
+class BotMoveResponse(BaseModel):
+    move: str
 
 
 class PositionResponse(BaseModel):
@@ -55,7 +65,7 @@ class PositionResponse(BaseModel):
     ) -> "PositionResponse":
         game_outcome = board.outcome(claim_draw=claim_draw)
         outcome = None
-
+        legal_moves = list(board.legal_moves)
         if game_outcome is not None:
             if game_outcome.termination == chess.Termination.CHECKMATE:
                 winner = "White" if game_outcome.winner else "Black"
@@ -72,7 +82,7 @@ class PositionResponse(BaseModel):
 
         return cls(
             fen=board.fen(),
-            legal_moves=[move.uci() for move in board.legal_moves],
+            legal_moves=[move.uci() for move in legal_moves],
             in_check=board.is_check(),
             game_over=game_outcome is not None,
             result=board.result(claim_draw=claim_draw),
@@ -82,8 +92,8 @@ class PositionResponse(BaseModel):
 
 class GameResponse(BaseModel):
     id: str
-    white: Literal["human", "bot"]
-    black: Literal["human", "bot"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo"]
     created_at: str
     pgn: str
     moves: list[str]
@@ -97,12 +107,31 @@ def initialize_database() -> None:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS games (
                 id TEXT PRIMARY KEY,
-                white TEXT NOT NULL CHECK (white IN ('human', 'bot')),
-                black TEXT NOT NULL CHECK (black IN ('human', 'bot')),
+                white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo')),
+                black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo')),
                 created_at TEXT NOT NULL,
                 pgn TEXT NOT NULL
             )"""
         )
+        schema = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'games'"
+        ).fetchone()
+        if schema and "'smart_greedy_dumbo'" not in schema[0]:
+            connection.execute("ALTER TABLE games RENAME TO games_legacy")
+            connection.execute(
+                """CREATE TABLE games (
+                    id TEXT PRIMARY KEY,
+                    white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo')),
+                    black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo')),
+                    created_at TEXT NOT NULL,
+                    pgn TEXT NOT NULL
+                )"""
+            )
+            connection.execute(
+                "INSERT INTO games (id, white, black, created_at, pgn) "
+                "SELECT id, white, black, created_at, pgn FROM games_legacy"
+            )
+            connection.execute("DROP TABLE games_legacy")
         connection.commit()
 
 
@@ -284,6 +313,18 @@ def board_from_history(history: list[str], fen: str) -> chess.Board:
         )
 
     return board
+
+
+@app.post("/api/bots/{bot_name}/move", response_model=BotMoveResponse)
+def choose_bot_move(bot_name: str, position: BotPositionRequest) -> BotMoveResponse:
+    if bot_name not in BOT_CHOOSERS:
+        raise HTTPException(status_code=404, detail="Unknown bot.")
+    board = board_from_history(position.history, position.fen)
+    if not board.is_valid():
+        raise HTTPException(status_code=400, detail="Invalid chess position.")
+    if board.outcome(claim_draw=True) is not None:
+        raise HTTPException(status_code=400, detail="The game is already over.")
+    return BotMoveResponse(move=choose_move(bot_name, board).uci())
 
 
 @app.post("/api/move")

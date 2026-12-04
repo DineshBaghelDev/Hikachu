@@ -5,7 +5,8 @@ import { Chessboard } from "@/components/Chessboard"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/toast"
 
-type Player = "human" | "bot"
+type Player = "human" | "bot" | "random" | "greedy_dumbo" | "smart_greedy_dumbo"
+type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo"
 type PositionSummary = {
   game_over: boolean
   result: string
@@ -223,7 +224,7 @@ function App() {
               <div className="min-h-0 min-w-0 py-1">
                 <div className="mx-auto max-w-[660px]">
                   <div className="mb-3 flex min-h-6 items-center justify-between gap-3 text-sm"><div className="flex min-w-0 items-center gap-2"><span className="truncate">{playerName(activeGame.black, "Player 2")}</span><CapturedPieces pieces={blackCaptured} advantage={blackAdvantage} owner="Black" /></div><span className="shrink-0 text-xs text-[#858981]">Black</span></div>
-                  <Chessboard key={activeGame.id} gameId={activeGame.id} initialHistory={activeGame.moves} viewPly={shownPly} onHistoryChange={saveMoves} />
+                  <Chessboard key={activeGame.id} gameId={activeGame.id} initialHistory={activeGame.moves} viewPly={shownPly} whiteBot={botName(activeGame.white)} blackBot={botName(activeGame.black)} onHistoryChange={saveMoves} />
                   <div className="mt-3 flex min-h-6 items-center justify-between gap-3 text-sm"><div className="flex min-w-0 items-center gap-2"><span className="truncate">{playerName(activeGame.white, "Player 1")}</span><CapturedPieces pieces={whiteCaptured} advantage={whiteAdvantage} owner="White" /></div><span className="shrink-0 text-xs text-[#858981]">White</span></div>
                 </div>
               </div>
@@ -257,7 +258,18 @@ function App() {
   )
 }
 
-function playerName(player: Player, human: string) { return player === "human" ? human : "Bot" }
+function playerName(player: Player, human: string) {
+  if (player === "human") return human
+  if (player === "random") return "Random"
+  if (player === "greedy_dumbo") return "Greedy Dumbo"
+  return player === "smart_greedy_dumbo" ? "Smart Greedy Dumbo" : "Bot"
+}
+
+function botName(player: Player): BotName | undefined {
+  return player === "random" || player === "greedy_dumbo" || player === "smart_greedy_dumbo"
+    ? player
+    : undefined
+}
 
 function gameStatus(game: Game) {
   if (!game.position.game_over) return { label: "In progress", tone: "text-[#c5e49c]" }
@@ -289,7 +301,7 @@ function CapturedPieces({ pieces, advantage, owner }: { pieces: string[]; advant
 }
 
 function PlayerSelect({ label, value, onChange }: { label: string; value: Player; onChange: (player: Player) => void }) {
-  return <label className="block"><span className="mb-2 block text-sm text-[#b8bbb3]">{label}</span><select value={value} onChange={(event) => onChange(event.target.value as Player)} className="h-10 w-full rounded-lg border border-white/10 bg-[#121311] px-3 text-sm text-[#e9e9e6] outline-none focus:border-[#a7c87b]/60"><option value="human">Human</option><option value="bot">Bot</option></select>{value === "bot" && <span className="mt-2 block text-xs text-[#858981]">Bot play unavailable</span>}</label>
+  return <label className="block"><span className="mb-2 block text-sm text-[#b8bbb3]">{label}</span><select value={value} onChange={(event) => onChange(event.target.value as Player)} className="h-10 w-full rounded-lg border border-white/10 bg-[#121311] px-3 text-sm text-[#e9e9e6] outline-none focus:border-[#a7c87b]/60"><option value="human">Human</option><option value="random">Random</option><option value="greedy_dumbo">Greedy Dumbo</option><option value="smart_greedy_dumbo">Smart Greedy Dumbo</option></select></label>
 }
 
 export { App }

@@ -19,6 +19,7 @@ const illegalMove = "That move is illegal."
 const promotionPieces = ["q", "r", "b", "n"] as const
 
 type PromotionPiece = (typeof promotionPieces)[number]
+type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo"
 type Move = { source: string; destination: string }
 type Position = {
   fen: string
@@ -43,6 +44,8 @@ type ChessboardProps = {
   gameId: string
   initialHistory?: string[]
   viewPly?: number
+  whiteBot?: BotName
+  blackBot?: BotName
   onHistoryChange?: (
     history: string[],
     sanMoves: string[],
@@ -59,6 +62,8 @@ export function Chessboard({
   gameId,
   initialHistory = [],
   viewPly,
+  whiteBot,
+  blackBot,
   onHistoryChange,
 }: ChessboardProps) {
   const [position, setPosition] = useState<Position | null>(null)
@@ -73,6 +78,7 @@ export function Chessboard({
   const [promotion, setPromotion] = useState<Move | null>(null)
   const gesture = useRef<PointerGesture | null>(null)
   const preview = useRef<HTMLImageElement>(null)
+  const botRequest = useRef(false)
   const toast = useToast()
 
   const shownPosition =
@@ -91,8 +97,11 @@ export function Chessboard({
       : []
   )
   const busy = moving || (!shownPosition && !error)
+  const currentTurn = position?.fen.split(" ")[1]
+  const botName = currentTurn === "w" ? whiteBot : blackBot
+  const botTurn = !position?.game_over && botName !== undefined
   const inputDisabled =
-    !position || moving || promotion !== null ||
+    !position || moving || promotion !== null || botTurn ||
     (typeof viewPly === "number" && viewPly < history.length)
   const turn = sideToMove === "w" ? "White" : "Black"
 
@@ -155,6 +164,37 @@ export function Chessboard({
     void loadPosition()
     return () => controller.abort()
   }, [gameId, toast])
+
+  useEffect(() => {
+    if (!position || !botName || !botTurn || moving || (typeof viewPly === "number" && viewPly < history.length)) return
+    if (botRequest.current) return
+    const timer = window.setTimeout(async () => {
+      botRequest.current = true
+      try {
+        const response = await fetch(`/api/bots/${botName}/move`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fen: position.fen, history }),
+        })
+        const result = (await response.json()) as { move?: string; detail?: unknown }
+        if (!response.ok || !result.move || !position.legal_moves.includes(result.move)) {
+          throw new Error(typeof result.detail === "string" ? result.detail : moveError)
+        }
+        botRequest.current = false
+        await movePiece(
+          { source: result.move.slice(0, 2), destination: result.move.slice(2, 4) },
+          result.move[4] as PromotionPiece | undefined
+        )
+      } catch (caught) {
+        const message = caught instanceof Error ? caught.message : moveError
+        setError(message)
+        toast(message)
+      } finally {
+        botRequest.current = false
+      }
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [position, botTurn, botName, moving, viewPly, history, toast, movePiece])
 
   function canMoveFrom(square: string) {
     return legalMoves.some((move) => move.startsWith(square))
