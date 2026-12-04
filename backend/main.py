@@ -1,14 +1,19 @@
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 import chess
+import chess.pgn
 import chess.svg
 from fastapi import FastAPI, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 DATABASE_PATH = Path(__file__).with_name("hikachu.sqlite3")
+MAX_GAME_LENGTH = 512
 
 app = FastAPI(title="Hikachu API")
 
@@ -19,12 +24,135 @@ class HealthResponse(BaseModel):
 
 class MoveRequest(BaseModel):
     fen: str
+    history: list[str] = Field(default_factory=list)
     source: str
     destination: str
+    promotion: Literal["q", "r", "b", "n"] | None = None
 
 
-class MoveResponse(BaseModel):
+class GameCreateRequest(BaseModel):
+    white: Literal["human", "bot"]
+    black: Literal["human", "bot"]
+
+
+class GameMoveRequest(BaseModel):
+    source: str
+    destination: str
+    promotion: Literal["q", "r", "b", "n"] | None = None
+
+
+class PositionResponse(BaseModel):
     fen: str
+    legal_moves: list[str]
+    in_check: bool
+    game_over: bool
+    result: str
+    outcome: str | None
+
+    @classmethod
+    def from_board(
+        cls, board: chess.Board, *, claim_draw: bool = True
+    ) -> "PositionResponse":
+        game_outcome = board.outcome(claim_draw=claim_draw)
+        outcome = None
+
+        if game_outcome is not None:
+            if game_outcome.termination == chess.Termination.CHECKMATE:
+                winner = "White" if game_outcome.winner else "Black"
+                outcome = f"Checkmate. {winner} wins."
+            elif game_outcome.termination == chess.Termination.STALEMATE:
+                outcome = "Draw by stalemate."
+            elif game_outcome.termination == chess.Termination.THREEFOLD_REPETITION:
+                outcome = "Draw by threefold repetition."
+            elif game_outcome.termination == chess.Termination.FIVEFOLD_REPETITION:
+                outcome = "Draw by fivefold repetition."
+            else:
+                termination = game_outcome.termination.name.replace("_", " ").lower()
+                outcome = f"Draw by {termination}."
+
+        return cls(
+            fen=board.fen(),
+            legal_moves=[move.uci() for move in board.legal_moves],
+            in_check=board.is_check(),
+            game_over=game_outcome is not None,
+            result=board.result(claim_draw=claim_draw),
+            outcome=outcome,
+        )
+
+
+class GameResponse(BaseModel):
+    id: str
+    white: Literal["human", "bot"]
+    black: Literal["human", "bot"]
+    created_at: str
+    pgn: str
+    moves: list[str]
+    san_moves: list[str]
+    captures: list[str | None]
+    position: PositionResponse
+
+
+def initialize_database() -> None:
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS games (
+                id TEXT PRIMARY KEY,
+                white TEXT NOT NULL CHECK (white IN ('human', 'bot')),
+                black TEXT NOT NULL CHECK (black IN ('human', 'bot')),
+                created_at TEXT NOT NULL,
+                pgn TEXT NOT NULL
+            )"""
+        )
+        connection.commit()
+
+
+def game_response(row: tuple[str, str, str, str, str]) -> GameResponse:
+    game_id, white, black, created_at, pgn_text = row
+    pgn_game = chess.pgn.read_game(StringIO(pgn_text))
+    if pgn_game is None:
+        raise HTTPException(status_code=500, detail="Stored PGN is empty.")
+
+    board = pgn_game.board()
+    moves: list[str] = []
+    san_moves: list[str] = []
+    captures: list[str | None] = []
+    for move in pgn_game.mainline_moves():
+        san_moves.append(board.san(move))
+        moves.append(move.uci())
+        captured_piece = board.piece_at(move.to_square)
+        if board.is_en_passant(move):
+            captured_piece = chess.Piece(chess.PAWN, not board.turn)
+        captures.append(captured_piece.symbol() if captured_piece else None)
+        board.push(move)
+    return GameResponse(
+        id=game_id,
+        white=white,  # type: ignore[arg-type]
+        black=black,  # type: ignore[arg-type]
+        created_at=created_at,
+        pgn=pgn_text,
+        moves=moves,
+        san_moves=san_moves,
+        captures=captures,
+        position=PositionResponse.from_board(board),
+    )
+
+
+def read_game(game_id: str) -> tuple[str, str, str, str, str]:
+    initialize_database()
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        row = connection.execute(
+            "SELECT id, white, black, created_at, pgn FROM games WHERE id = ?",
+            (game_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Game not found.")
+    return row
+
+
+def export_pgn(game: chess.pgn.Game) -> str:
+    return game.accept(
+        chess.pgn.StringExporter(headers=True, variations=False, comments=False)
+    )
 
 
 @app.get(
@@ -60,33 +188,129 @@ def chess_piece(symbol: str) -> Response:
     )
 
 
-@app.post("/api/move")
-def move_piece(move: MoveRequest) -> MoveResponse:
+@app.get("/api/position")
+def starting_position() -> PositionResponse:
+    return PositionResponse.from_board(chess.Board(), claim_draw=False)
+
+
+@app.get("/api/games")
+def list_games() -> list[GameResponse]:
+    initialize_database()
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        rows = connection.execute(
+            "SELECT id, white, black, created_at, pgn FROM games ORDER BY created_at DESC"
+        ).fetchall()
+    return [game_response(row) for row in rows]
+
+
+@app.post("/api/games")
+def create_game(game: GameCreateRequest) -> GameResponse:
+    initialize_database()
+    game_id = str(uuid4())
+    created_at = datetime.now(timezone.utc).isoformat()
+    pgn_game = chess.pgn.Game()
+    pgn_game.headers["Event"] = "Hikachu game"
+    pgn_game.headers["Site"] = "Hikachu"
+    pgn_game.headers["Date"] = datetime.now(timezone.utc).strftime("%Y.%m.%d")
+    pgn_game.headers["GameId"] = game_id
+    pgn_game.headers["White"] = game.white.title()
+    pgn_game.headers["Black"] = game.black.title()
+    pgn_text = export_pgn(pgn_game)
+
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        connection.execute(
+            "INSERT INTO games (id, white, black, created_at, pgn) VALUES (?, ?, ?, ?, ?)",
+            (game_id, game.white, game.black, created_at, pgn_text),
+        )
+        connection.commit()
+    return game_response((game_id, game.white, game.black, created_at, pgn_text))
+
+
+@app.get("/api/games/{game_id}")
+def get_game(game_id: str) -> GameResponse:
+    return game_response(read_game(game_id))
+
+
+@app.post("/api/games/{game_id}/moves")
+def move_in_game(game_id: str, move: GameMoveRequest) -> GameResponse:
+    row = read_game(game_id)
+    game_id, white, black, created_at, pgn_text = row
+    pgn_game = chess.pgn.read_game(StringIO(pgn_text))
+    if pgn_game is None:
+        raise HTTPException(status_code=500, detail="Stored PGN is empty.")
+
+    board = pgn_game.end().board()
+    if sum(1 for _ in pgn_game.mainline_moves()) >= MAX_GAME_LENGTH:
+        raise HTTPException(status_code=400, detail="The game history is too long.")
+    if board.outcome(claim_draw=True) is not None:
+        raise HTTPException(status_code=400, detail="The game is already over.")
     try:
-        board = chess.Board(move.fen)
+        source = chess.parse_square(move.source)
+        destination = chess.parse_square(move.destination)
+        promotion = chess.Piece.from_symbol(move.promotion).piece_type if move.promotion else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid square or promotion.") from exc
+
+    candidate = chess.Move(source, destination, promotion=promotion)
+    if not board.is_valid() or not board.is_legal(candidate):
+        raise HTTPException(status_code=400, detail="That move is illegal.")
+
+    pgn_game.end().add_variation(candidate)
+    board.push(candidate)
+    pgn_game.headers["Result"] = board.result(claim_draw=True)
+    updated_pgn = export_pgn(pgn_game)
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        connection.execute(
+            "UPDATE games SET pgn = ? WHERE id = ?", (updated_pgn, game_id)
+        )
+        connection.commit()
+    return game_response((game_id, white, black, created_at, updated_pgn))
+
+
+def board_from_history(history: list[str], fen: str) -> chess.Board:
+    if len(history) > MAX_GAME_LENGTH:
+        raise HTTPException(status_code=400, detail="The game history is too long.")
+
+    board = chess.Board()
+    try:
+        for uci in history:
+            board.push_uci(uci)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid game history.") from exc
+
+    if board.fen() != fen:
+        raise HTTPException(
+            status_code=400, detail="Game history does not match the position."
+        )
+
+    return board
+
+
+@app.post("/api/move")
+def move_piece(move: MoveRequest) -> PositionResponse:
+    try:
+        board = board_from_history(move.history, move.fen)
         source = chess.parse_square(move.source)
         destination = chess.parse_square(move.destination)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid FEN or square.") from exc
 
-    piece = board.piece_at(source)
-    if piece is None:
-        raise HTTPException(status_code=400, detail="The source square is empty.")
+    if not board.is_valid():
+        raise HTTPException(status_code=400, detail="Invalid chess position.")
 
-    target = board.piece_at(destination)
-    if target is not None and target.color == piece.color:
-        raise HTTPException(
-            status_code=400, detail="That square holds a piece of the same color."
-        )
+    promotion = chess.Piece.from_symbol(move.promotion).piece_type if move.promotion else None
+    candidate = chess.Move(source, destination, promotion=promotion)
+    if not board.is_legal(candidate):
+        raise HTTPException(status_code=400, detail="That move is illegal.")
 
-    board.remove_piece_at(source)
-    board.set_piece_at(destination, piece)
-    return MoveResponse(fen=board.fen())
+    board.push(candidate)
+    return PositionResponse.from_board(board)
 
 
 @app.get("/api/health")
 def health() -> HealthResponse:
     try:
+        initialize_database()
         with closing(sqlite3.connect(DATABASE_PATH)) as connection:
             connection.execute("PRAGMA schema_version").fetchone()
     except sqlite3.Error as exc:

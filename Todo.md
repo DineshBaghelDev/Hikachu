@@ -5,13 +5,12 @@
 - Database: SQLite
 
 ## The Prep before the bot
-1. Chess board
-2. Pieces
-3. represent position using FEN
-4. make pieces move
-5. Check for legal moves
-6. state variables like can_castle, en_passant, turn
-7. Move counters and storing games in PGN
-8. Game endings - checkmate, stalemate, draw
+1. [x] Chess board
+2. [x] Pieces
+3. [x] Represent position using FEN
+4. [x] Make pieces move
+5. [x] Check for legal moves
+7. [x] Move counters and storing games in PGN
+8. [x] Game endings - checkmate, stalemate, draw
 
 ## The bot
