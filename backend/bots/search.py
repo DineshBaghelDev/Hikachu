@@ -25,16 +25,14 @@ def capture_value(board: chess.Board, move: chess.Move) -> int:
     return PIECE_VALUES.get(piece.piece_type, 0) if piece else 0
 
 
-def order_moves(board: chess.Board, moves: list[chess.Move]) -> list[chess.Move]:
-    """Prioritize mates, valuable captures, then checks for alpha-beta search."""
-    def priority(move: chess.Move) -> tuple[int, int, int]:
+def order_moves(
+    board: chess.Board, moves: list[chess.Move], *, checks_first: bool = False
+) -> list[chess.Move]:
+    """Prioritize likely cutoffs; maximizing nodes see high captures first."""
+    def priority(move: chess.Move) -> tuple[int, int]:
         gives_check = board.gives_check(move)
-        is_mate = False
-        if gives_check:
-            board.push(move)
-            is_mate = board.is_checkmate()
-            board.pop()
-        return (int(is_mate), capture_value(board, move), int(gives_check))
+        capture = capture_value(board, move)
+        return (int(gives_check), capture) if checks_first else (capture, int(gives_check))
 
     return sorted(moves, key=priority, reverse=True)
 
@@ -45,68 +43,85 @@ def _search_material_loss(
     bot_turn: bool,
     alpha: float,
     beta: float,
-) -> float:
+    transposition_table: dict[tuple[str, int, bool], float],
+) -> tuple[float, bool]:
     if depth == 0:
-        return 0
+        if board.is_check() and not any(board.legal_moves):
+            return (math.inf if bot_turn else -math.inf), True
+        return 0, True
 
-    moves = order_moves(board, list(board.legal_moves))
+    # The first four FEN fields describe all legal moves from this position.
+    position_key = " ".join(board.fen().split()[:4])
+    key = (position_key, depth, bot_turn)
+    cached = transposition_table.get(key)
+    if cached is not None:
+        return cached, True
+
+    moves = order_moves(board, list(board.legal_moves), checks_first=bot_turn)
     if not moves:
         if board.is_checkmate():
-            return math.inf if bot_turn else -math.inf
-        return 0
+            score = math.inf if bot_turn else -math.inf
+        else:
+            score = 0
+        transposition_table[key] = score
+        return score, True
 
+    exact = True
     if bot_turn:
         best_loss = math.inf
         for move in moves:
             board.push(move)
-            loss = (
-                -math.inf
-                if board.is_checkmate()
-                else _search_material_loss(board, depth, False, alpha, beta)
+            loss, child_exact = _search_material_loss(
+                board, depth, False, alpha, beta, transposition_table
             )
             board.pop()
+            exact = exact and child_exact
 
             best_loss = min(best_loss, loss)
             beta = min(beta, best_loss)
             if beta < alpha:
+                exact = False
                 break
-        return best_loss
+        if exact:
+            transposition_table[key] = best_loss
+        return best_loss, exact
 
     worst_loss = -math.inf
     for move in moves:
         immediate_loss = capture_value(board, move)
         board.push(move)
-        if board.is_checkmate():
-            loss = math.inf
-        else:
-            loss = immediate_loss + _search_material_loss(
-                board,
-                depth - 1,
-                True,
-                alpha - immediate_loss,
-                beta - immediate_loss,
-            )
+        loss, child_exact = _search_material_loss(
+            board,
+            depth - 1,
+            True,
+            alpha - immediate_loss,
+            beta - immediate_loss,
+            transposition_table,
+        )
         board.pop()
+        exact = exact and child_exact
 
         worst_loss = max(worst_loss, loss)
         alpha = max(alpha, worst_loss)
         if alpha > beta:
+            exact = False
             break
-    return worst_loss
+    if exact:
+        transposition_table[key] = worst_loss
+    return worst_loss, exact
 
 
 def choose_material_safety_move(board: chess.Board, depth: int) -> chess.Move:
     """Minimize cumulative material lost over ``depth`` opponent replies."""
-    legal_moves = order_moves(board, list(board.legal_moves))
+    legal_moves = order_moves(board, list(board.legal_moves), checks_first=True)
     best_loss = math.inf
     safest_moves: list[chess.Move] = []
+    transposition_table: dict[tuple[str, int, bool], float] = {}
 
     for move in legal_moves:
         board.push(move)
-        loss = (
-            -math.inf
-            if board.is_checkmate()
-            else _search_material_loss(board, depth, False, -math.inf, best_loss)
+        loss, _ = _search_material_loss(
+            board, depth, False, -math.inf, best_loss, transposition_table
         )
         board.pop()
 

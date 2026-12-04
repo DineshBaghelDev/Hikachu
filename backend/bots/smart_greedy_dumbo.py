@@ -14,7 +14,7 @@ def opponent_reply_losses(board: chess.Board) -> dict[str, float]:
     losses: dict[str, float] = {}
     best_loss = INFINITE_LOSS
 
-    for candidate in order_moves(board, list(board.legal_moves)):
+    for candidate in order_moves(board, list(board.legal_moves), checks_first=True):
         board.push(candidate)
         if board.is_checkmate():
             losses[candidate.uci()] = float("-inf")

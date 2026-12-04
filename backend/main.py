@@ -26,6 +26,7 @@ class HealthResponse(BaseModel):
 class MoveRequest(BaseModel):
     fen: str
     history: list[str] = Field(default_factory=list)
+    starting_fen: str = chess.STARTING_FEN
     source: str
     destination: str
     promotion: Literal["q", "r", "b", "n"] | None = None
@@ -34,6 +35,7 @@ class MoveRequest(BaseModel):
 class GameCreateRequest(BaseModel):
     white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
     black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
+    fen: str = chess.STARTING_FEN
 
 
 class GameMoveRequest(BaseModel):
@@ -45,6 +47,7 @@ class GameMoveRequest(BaseModel):
 class BotPositionRequest(BaseModel):
     fen: str
     history: list[str] = Field(default_factory=list)
+    starting_fen: str = chess.STARTING_FEN
 
 
 class BotMoveResponse(BaseModel):
@@ -96,6 +99,7 @@ class GameResponse(BaseModel):
     black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
     created_at: str
     pgn: str
+    starting_fen: str
     moves: list[str]
     san_moves: list[str]
     captures: list[str | None]
@@ -142,6 +146,7 @@ def game_response(row: tuple[str, str, str, str, str]) -> GameResponse:
         raise HTTPException(status_code=500, detail="Stored PGN is empty.")
 
     board = pgn_game.board()
+    starting_fen = board.fen()
     moves: list[str] = []
     san_moves: list[str] = []
     captures: list[str | None] = []
@@ -159,6 +164,7 @@ def game_response(row: tuple[str, str, str, str, str]) -> GameResponse:
         black=black,  # type: ignore[arg-type]
         created_at=created_at,
         pgn=pgn_text,
+        starting_fen=starting_fen,
         moves=moves,
         san_moves=san_moves,
         captures=captures,
@@ -218,8 +224,14 @@ def chess_piece(symbol: str) -> Response:
 
 
 @app.get("/api/position")
-def starting_position() -> PositionResponse:
-    return PositionResponse.from_board(chess.Board(), claim_draw=False)
+def starting_position(fen: str = chess.STARTING_FEN) -> PositionResponse:
+    try:
+        board = chess.Board(fen)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid FEN.") from exc
+    if not board.is_valid():
+        raise HTTPException(status_code=400, detail="Invalid chess position.")
+    return PositionResponse.from_board(board, claim_draw=False)
 
 
 @app.get("/api/games")
@@ -237,7 +249,13 @@ def create_game(game: GameCreateRequest) -> GameResponse:
     initialize_database()
     game_id = str(uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
-    pgn_game = chess.pgn.Game()
+    try:
+        starting_board = chess.Board(game.fen)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid FEN.") from exc
+    if not starting_board.is_valid():
+        raise HTTPException(status_code=400, detail="Invalid chess position.")
+    pgn_game = chess.pgn.Game.from_board(starting_board)
     pgn_game.headers["Event"] = "Hikachu game"
     pgn_game.headers["Site"] = "Hikachu"
     pgn_game.headers["Date"] = datetime.now(timezone.utc).strftime("%Y.%m.%d")
@@ -296,11 +314,14 @@ def move_in_game(game_id: str, move: GameMoveRequest) -> GameResponse:
     return game_response((game_id, white, black, created_at, updated_pgn))
 
 
-def board_from_history(history: list[str], fen: str) -> chess.Board:
+def board_from_history(history: list[str], fen: str, starting_fen: str = chess.STARTING_FEN) -> chess.Board:
     if len(history) > MAX_GAME_LENGTH:
         raise HTTPException(status_code=400, detail="The game history is too long.")
 
-    board = chess.Board()
+    try:
+        board = chess.Board(starting_fen)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid starting FEN.") from exc
     try:
         for uci in history:
             board.push_uci(uci)
@@ -319,7 +340,7 @@ def board_from_history(history: list[str], fen: str) -> chess.Board:
 def choose_bot_move(bot_name: str, position: BotPositionRequest) -> BotMoveResponse:
     if bot_name not in BOT_CHOOSERS:
         raise HTTPException(status_code=404, detail="Unknown bot.")
-    board = board_from_history(position.history, position.fen)
+    board = board_from_history(position.history, position.fen, position.starting_fen)
     if not board.is_valid():
         raise HTTPException(status_code=400, detail="Invalid chess position.")
     if board.outcome(claim_draw=True) is not None:
@@ -330,7 +351,7 @@ def choose_bot_move(bot_name: str, position: BotPositionRequest) -> BotMoveRespo
 @app.post("/api/move")
 def move_piece(move: MoveRequest) -> PositionResponse:
     try:
-        board = board_from_history(move.history, move.fen)
+        board = board_from_history(move.history, move.fen, move.starting_fen)
         source = chess.parse_square(move.source)
         destination = chess.parse_square(move.destination)
     except ValueError as exc:

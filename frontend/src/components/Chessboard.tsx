@@ -43,6 +43,7 @@ type PointerGesture = {
 type ChessboardProps = {
   gameId: string
   initialHistory?: string[]
+  startingFen?: string
   viewPly?: number
   whiteBot?: BotName
   blackBot?: BotName
@@ -62,6 +63,7 @@ function pieceColor(piece: string) {
 export function Chessboard({
   gameId,
   initialHistory = [],
+  startingFen,
   viewPly,
   whiteBot,
   blackBot,
@@ -117,11 +119,13 @@ export function Chessboard({
         if (!gameResponse.ok) throw new Error("Game request failed")
         const savedGame = (await gameResponse.json()) as {
           moves: string[]
+          starting_fen: string
           position: Position
         }
         if (controller.signal.aborted) return
 
-        const startResponse = await fetch("/api/position", {
+        const initialFen = savedGame.starting_fen ?? startingFen
+        const startResponse = await fetch(`/api/position?fen=${encodeURIComponent(initialFen ?? "")}`, {
           signal: controller.signal,
         })
         if (!startResponse.ok) throw new Error("Position request failed")
@@ -138,6 +142,7 @@ export function Chessboard({
             body: JSON.stringify({
               fen: current.fen,
               history: savedGame.moves.slice(0, index),
+              starting_fen: initialFen,
               source: uci.slice(0, 2),
               destination: uci.slice(2, 4),
               promotion: uci[4],
@@ -164,7 +169,7 @@ export function Chessboard({
 
     void loadPosition()
     return () => controller.abort()
-  }, [gameId, toast])
+  }, [gameId, startingFen, toast])
 
   useEffect(() => {
     if (!position || !botName || !botTurn || moving || (typeof viewPly === "number" && viewPly < history.length)) return
@@ -175,7 +180,7 @@ export function Chessboard({
         const response = await fetch(`/api/bots/${botName}/move`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fen: position.fen, history }),
+          body: JSON.stringify({ fen: position.fen, history, starting_fen: startingFen }),
         })
         const result = (await response.json()) as { move?: string; detail?: unknown }
         if (!response.ok || !result.move || !position.legal_moves.includes(result.move)) {
