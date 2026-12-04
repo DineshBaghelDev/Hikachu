@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react"
-import { Plus, X } from "lucide-react"
+import { Copy, Plus, X } from "lucide-react"
 
 import { Chessboard } from "@/components/Chessboard"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/toast"
 
-type Player = "human" | "bot" | "random" | "greedy_dumbo" | "smart_greedy_dumbo"
-type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo"
+type Player = "human" | "bot" | "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo"
+type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo"
 type PositionSummary = {
   game_over: boolean
   result: string
@@ -129,12 +129,21 @@ function App() {
     }
   }
 
-  function saveMoves(moves: string[], sanMoves: string[], captures: Array<string | null>, position: PositionSummary) {
+  function saveMoves(moves: string[], sanMoves: string[], captures: Array<string | null>, position: PositionSummary, pgn: string) {
     if (!activeGame) return
-    const updated = { ...activeGame, moves, san_moves: sanMoves, captures, position }
+    const updated = { ...activeGame, moves, san_moves: sanMoves, captures, position, pgn }
     setActiveGame(updated)
     setReviewPly(moves.length)
     setGames((current) => current.map((game) => game.id === updated.id ? updated : game))
+  }
+
+  async function copyPgn(game: Game) {
+    try {
+      await navigator.clipboard.writeText(game.pgn)
+      toast("PGN copied.")
+    } catch {
+      toast("Could not copy PGN. Check clipboard permissions.")
+    }
   }
 
   function openGame(game: Game) {
@@ -201,19 +210,24 @@ function App() {
             ) : (
               <div className="divide-y divide-white/10 border-y border-white/10">
                 {games.map((game) => (
-                  <button key={game.id} onClick={() => openGame(game)} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-4 text-left transition hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#a7c87b] sm:grid-cols-[minmax(0,1fr)_130px_100px_140px]">
-                    <span className="min-w-0">
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-medium text-white">
-                        <span>{playerName(game.white, "Human")} <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-[#eeeee9]">White</span></span>
-                        <span className="text-[#777a73]">vs</span>
-                        <span>{playerName(game.black, "Human")} <span className="rounded bg-[#a7c87b]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#c5e49c]">Black</span></span>
+                  <div key={game.id} className="flex items-center gap-2">
+                    <button onClick={() => openGame(game)} className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-4 text-left transition hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#a7c87b] sm:grid-cols-[minmax(0,1fr)_130px_100px_140px]">
+                      <span className="min-w-0">
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-medium text-white">
+                          <span>{playerName(game.white, "Human")} <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-[#eeeee9]">White</span></span>
+                          <span className="text-[#777a73]">vs</span>
+                          <span>{playerName(game.black, "Human")} <span className="rounded bg-[#a7c87b]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#c5e49c]">Black</span></span>
+                        </span>
+                        <span className="mt-1 block font-mono text-xs text-[#858981]">{game.id.slice(0, 8)}</span>
                       </span>
-                      <span className="mt-1 block font-mono text-xs text-[#858981]">{game.id.slice(0, 8)}</span>
-                    </span>
-                    <span className={`text-right text-xs ${gameStatus(game).tone}`}>{gameStatus(game).label}</span>
-                    <span className="hidden text-right text-xs text-[#999c94] sm:block">{Math.ceil(game.moves.length / 2)} moves</span>
-                    <span className="hidden text-right text-xs text-[#858981] sm:block">{new Date(game.created_at).toLocaleDateString()}</span>
-                  </button>
+                      <span className={`text-right text-xs ${gameStatus(game).tone}`}>{gameStatus(game).label}</span>
+                      <span className="hidden text-right text-xs text-[#999c94] sm:block">{Math.ceil(game.moves.length / 2)} moves</span>
+                      <span className="hidden text-right text-xs text-[#858981] sm:block">{new Date(game.created_at).toLocaleDateString()}</span>
+                    </button>
+                    <Button variant="ghost" size="icon-sm" aria-label={`Copy PGN for ${game.id.slice(0, 8)}`} title="Copy PGN" onClick={() => void copyPgn(game)} className="text-[#999c94] hover:bg-white/10 hover:text-white">
+                      <Copy size={15} />
+                    </Button>
+                  </div>
                 ))}
               </div>
             )}
@@ -262,11 +276,12 @@ function playerName(player: Player, human: string) {
   if (player === "human") return human
   if (player === "random") return "Random"
   if (player === "greedy_dumbo") return "Greedy Dumbo"
-  return player === "smart_greedy_dumbo" ? "Smart Greedy Dumbo" : "Bot"
+  if (player === "smart_greedy_dumbo") return "Smart Greedy Dumbo"
+  return player === "jumbo" ? "Jumbo" : "Bot"
 }
 
 function botName(player: Player): BotName | undefined {
-  return player === "random" || player === "greedy_dumbo" || player === "smart_greedy_dumbo"
+  return player === "random" || player === "greedy_dumbo" || player === "smart_greedy_dumbo" || player === "jumbo"
     ? player
     : undefined
 }
@@ -301,7 +316,7 @@ function CapturedPieces({ pieces, advantage, owner }: { pieces: string[]; advant
 }
 
 function PlayerSelect({ label, value, onChange }: { label: string; value: Player; onChange: (player: Player) => void }) {
-  return <label className="block"><span className="mb-2 block text-sm text-[#b8bbb3]">{label}</span><select value={value} onChange={(event) => onChange(event.target.value as Player)} className="h-10 w-full rounded-lg border border-white/10 bg-[#121311] px-3 text-sm text-[#e9e9e6] outline-none focus:border-[#a7c87b]/60"><option value="human">Human</option><option value="random">Random</option><option value="greedy_dumbo">Greedy Dumbo</option><option value="smart_greedy_dumbo">Smart Greedy Dumbo</option></select></label>
+  return <label className="block"><span className="mb-2 block text-sm text-[#b8bbb3]">{label}</span><select value={value} onChange={(event) => onChange(event.target.value as Player)} className="h-10 w-full rounded-lg border border-white/10 bg-[#121311] px-3 text-sm text-[#e9e9e6] outline-none focus:border-[#a7c87b]/60"><option value="human">Human</option><option value="random">Random</option><option value="greedy_dumbo">Greedy Dumbo</option><option value="smart_greedy_dumbo">Smart Greedy Dumbo</option><option value="jumbo">Jumbo</option></select></label>
 }
 
 export { App }

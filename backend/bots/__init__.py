@@ -3,6 +3,7 @@
 import chess
 
 from .greedy_dumbo import choose_move as choose_greedy_dumbo_move
+from .jumbo import choose_move as choose_jumbo_move
 from .random import choose_move as choose_random_move
 from .smart_greedy_dumbo import choose_move as choose_smart_greedy_dumbo_move
 
@@ -10,6 +11,7 @@ BOT_CHOOSERS = {
     "random": choose_random_move,
     "greedy_dumbo": choose_greedy_dumbo_move,
     "smart_greedy_dumbo": choose_smart_greedy_dumbo_move,
+    "jumbo": choose_jumbo_move,
 }
 
 

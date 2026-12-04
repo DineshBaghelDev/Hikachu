@@ -19,7 +19,7 @@ const illegalMove = "That move is illegal."
 const promotionPieces = ["q", "r", "b", "n"] as const
 
 type PromotionPiece = (typeof promotionPieces)[number]
-type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo"
+type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo"
 type Move = { source: string; destination: string }
 type Position = {
   fen: string
@@ -50,7 +50,8 @@ type ChessboardProps = {
     history: string[],
     sanMoves: string[],
     captures: Array<string | null>,
-    position: Position
+    position: Position,
+    pgn: string
   ) => void
 }
 
@@ -217,6 +218,7 @@ export function Chessboard({
         moves?: string[]
         san_moves?: string[]
         captures?: Array<string | null>
+        pgn?: string
         detail?: unknown
       } = await response.json()
       const result = gameResult.position
@@ -226,6 +228,7 @@ export function Chessboard({
         !result ||
         typeof result.fen !== "string" ||
         !Array.isArray(result.legal_moves) ||
+        typeof gameResult.pgn !== "string" ||
         typeof result.in_check !== "boolean" ||
         typeof result.game_over !== "boolean" ||
         typeof result.result !== "string"
@@ -255,7 +258,8 @@ export function Chessboard({
         savedHistory,
         gameResult.san_moves ?? [],
         gameResult.captures ?? [],
-        result as Position
+        result as Position,
+        gameResult.pgn
       )
       setSelectedSquare(null)
     } catch {

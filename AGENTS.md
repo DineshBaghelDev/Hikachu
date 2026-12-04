@@ -12,3 +12,4 @@
 - Give a bot a chess position and have it return one legal move. Keep bot logic out of the frontend.
 - The UI may select which backend bot acts for the side to move, request its move, and submit that move to the game. This should support bot-versus-bot games through the same flow.
 - Register new bots in the backend bot registry and add them to game/player selection without duplicating their strategy in the UI.
+- For search-based bots, reuse shared helpers in `backend/bots/search.py` where they fit. Use alpha-beta pruning with promising moves ordered first (mates, high-value captures, then checks); preserve tie behavior when pruning.
