@@ -1,4 +1,4 @@
-export type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo" | "gotham" | "grandpa_gotham" | "sir_castlot" | "auntie_horizon" | "uncle_opposition" | "cousin_hunch" | "granny_know_it_all"
+export type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo" | "gotham" | "grandpa_gotham" | "sir_castlot" | "auntie_horizon" | "uncle_opposition" | "cousin_hunch" | "granny_know_it_all" | "sister_sixth_sense"
 export type Player = "human" | "bot" | BotName
 
 const BOT_LABELS: Record<BotName, string> = {
@@ -13,6 +13,7 @@ const BOT_LABELS: Record<BotName, string> = {
   uncle_opposition: "Uncle Opposition",
   cousin_hunch: "Cousin Hunch",
   granny_know_it_all: "Granny Know-It-All",
+  sister_sixth_sense: "Sister Sixth-Sense",
 }
 
 export const BOT_NAMES = Object.keys(BOT_LABELS) as BotName[]
