@@ -34,12 +34,12 @@ class MoveRequest(BaseModel):
     promotion: Literal["q", "r", "b", "n"] | None = None
 
 
-BotName = Literal["random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon"]
+BotName = Literal["random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition"]
 
 
 class GameCreateRequest(BaseModel):
-    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon"]
-    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition"]
     fen: str = chess.STARTING_FEN
 
 
@@ -100,8 +100,8 @@ class PositionResponse(BaseModel):
 
 class GameResponse(BaseModel):
     id: str
-    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon"]
-    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition"]
     created_at: str
     pgn: str
     starting_fen: str
@@ -145,8 +145,8 @@ def _initialize_database() -> None:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS games (
                 id TEXT PRIMARY KEY,
-                white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon')),
-                black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon')),
+                white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition')),
+                black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition')),
                 created_at TEXT NOT NULL,
                 pgn TEXT NOT NULL
             )"""
@@ -154,23 +154,28 @@ def _initialize_database() -> None:
         schema = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'games'"
         ).fetchone()
-        if schema and "'auntie_horizon'" not in schema[0]:
+        if schema and "'uncle_opposition'" not in schema[0]:
             # Keep tournament_games pointing at "games", not the renamed copy.
             connection.execute("PRAGMA legacy_alter_table = ON")
             connection.execute("ALTER TABLE games RENAME TO games_legacy")
             connection.execute(
                 """CREATE TABLE games (
                     id TEXT PRIMARY KEY,
-                    white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon')),
-                    black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon')),
+                    white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition')),
+                    black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition')),
                     created_at TEXT NOT NULL,
                     pgn TEXT NOT NULL
                 )"""
             )
-            connection.execute(
-                "INSERT INTO games (id, white, black, created_at, pgn) "
-                "SELECT id, white, black, created_at, pgn FROM games_legacy"
-            )
+            # Carry the stored summaries across instead of recomputing them all.
+            legacy_columns = {row[1] for row in connection.execute("PRAGMA table_info(games_legacy)")}
+            copied = ["id", "white", "black", "created_at", "pgn"]
+            for name, column_type in SUMMARY_COLUMNS:
+                connection.execute(f"ALTER TABLE games ADD COLUMN {name} {column_type}")
+                if name in legacy_columns:
+                    copied.append(name)
+            column_list = ", ".join(copied)
+            connection.execute(f"INSERT INTO games ({column_list}) SELECT {column_list} FROM games_legacy")
             connection.execute("DROP TABLE games_legacy")
         connection.execute(
             """CREATE TABLE IF NOT EXISTS tournaments (

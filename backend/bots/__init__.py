@@ -10,6 +10,7 @@ from .jumbo import choose_move as choose_jumbo_move
 from .random import choose_move as choose_random_move
 from .sir_castlot import choose_move as choose_sir_castlot_move
 from .smart_greedy_dumbo import choose_move as choose_smart_greedy_dumbo_move
+from .uncle_opposition import choose_move as choose_uncle_opposition_move
 
 BOT_CHOOSERS = {
     "random": choose_random_move,
@@ -20,6 +21,7 @@ BOT_CHOOSERS = {
     "grandpa_gotham": choose_grandpa_gotham_move,
     "sir_castlot": choose_sir_castlot_move,
     "auntie_horizon": choose_auntie_horizon_move,
+    "uncle_opposition": choose_uncle_opposition_move,
 }
 
 
