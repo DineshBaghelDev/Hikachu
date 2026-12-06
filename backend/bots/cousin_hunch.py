@@ -1,6 +1,7 @@
 """Cousin Hunch: Uncle Opposition's knowledge and more, played on instinct.
 
-His judgement adds to Uncle's: the opposition in king and pawn endings,
+His judgement adds to Uncle's: every king and pawn against king position
+(solved exactly, the way a master simply knows them),
 piece values that change with the position (knights in closed positions,
 rooks in open ones, two minors against a rook), pawn chains, candidate
 passed pawns, weak pawns on open files, holes, space (worth more with more
@@ -18,7 +19,9 @@ position is messy does he sit down and calculate like Uncle does:
 - he can win material outright (a capture that wins in the exchange, or a promotion),
 - one of his pieces is attacked by something cheaper or left hanging,
 - his king is under heavy fire,
-- it's a pawn ending his knowledge can't settle (those need counting),
+- it's a pawn ending with more than one pawn (those need counting; king
+  and single pawn against king he knows exactly, from a solved table),
+- a passed pawn (his or the opponent's) has reached its 5th rank or beyond,
 - the other side has only its king left: he knows to shrink its box, but
   counts out the finish so he mates instead of stalemating or shuffling.
 """
@@ -32,8 +35,9 @@ import chess
 from . import auntie_horizon as auntie
 from . import instinct
 from . import uncle_opposition as uncle
-from .endgame import DRAW, UNKNOWN, WIN, key_square_distance, kpk
-from .evaluation import MATERIAL_WEIGHT
+from . import knowledge
+from .endgame import kpk
+from .kpk_table import white_wins
 from .search import last_search_info, see, timed_search
 
 INSTINCT_DEPTH = 1  # His move, then captures and checks settle.
@@ -41,6 +45,7 @@ INSTINCT_TIME = 1.0  # A safety cap; depth 1 normally takes a fraction of this.
 THINK_TIME = 2.0  # Like Uncle in a messy position...
 ENDGAME_THINK_TIME = 4.0  # ...and longer with few pieces left.
 KING_DANGER = 4  # Attacked squares around his king that make him sit up.
+PASSER_RACE_PHASE = 0.7  # Past the opening, a passed pawn on its 5th rank or beyond needs counting.
 
 # Why the last move was played on instinct or after thinking, for inspection.
 last_decision: dict[str, str] = {}
@@ -61,19 +66,19 @@ def _judgement(board: chess.Board, color: chess.Color) -> int:
     return uncle.scaled(board, color, score)
 
 
+KPK_KING_ESCORT = 3  # In a won KPK ending, per square the king is from the pawn's path.
+
+
 def evaluate(board: chess.Board, color: chess.Color) -> int:
-    known = kpk(board, opposition=True)
+    known = kpk(board)
     if known is None:
         return _judgement(board, color)
-    attacker, verdict, attacking_king, defending_king, pawn = known
-    if verdict == DRAW:
+    # King and pawn against king: he knows every position exactly.
+    attacker, _, attacking_king, defending_king, pawn = known
+    if not white_wins(attacking_king, defending_king, pawn, board.turn == attacker):
         return 0
-    if verdict == WIN:
-        score = uncle.KPK_WIN + uncle.KPK_PROGRESS * chess.square_rank(pawn)
-    else:
-        score = MATERIAL_WEIGHT + uncle.KPK_KEY_SQUARE_RACE * (
-            key_square_distance(defending_king, pawn) - key_square_distance(attacking_king, pawn)
-        )
+    stop = pawn + 8
+    score = uncle.KPK_WIN + uncle.KPK_PROGRESS * chess.square_rank(pawn) - KPK_KING_ESCORT * chess.square_distance(attacking_king, stop)
     return score if color == attacker else -score
 
 
@@ -90,12 +95,17 @@ def messy(board: chess.Board) -> str | None:
     us, them = board.turn, not board.turn
     if board.is_check():
         return "in check"
+    if board.occupied == board.kings | board.pawns and chess.popcount(board.pawns) == 1:
+        return None  # King and pawn against king: he simply knows the answer.
     if board.occupied_co[them] == board.kings & board.occupied_co[them]:
         return "mating a lone king"
     if board.occupied == board.kings | board.pawns:
-        known = kpk(board, opposition=True)
-        if known is None or known[1] == UNKNOWN:
-            return "pawn ending to count out"
+        return "pawn ending to count out"
+    if uncle.castlot.game_phase(board) < PASSER_RACE_PHASE:
+        pawns = knowledge.pawn_terms(board)
+        for color in chess.COLORS:
+            if any(knowledge.relative_rank(square, color) >= 4 for square in pawns[color][2]):
+                return "passed pawn running"
     for move in board.generate_legal_captures():
         if move.promotion or see(board, move) > 0:
             return "material to win"
