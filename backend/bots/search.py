@@ -5,7 +5,7 @@ import random
 
 import chess
 
-from .evaluation import PIECE_VALUES, is_endgame, move_order_bonus
+from .evaluation import PIECE_VALUES, is_endgame, move_order_bonus, static_score
 
 EXACT, LOWER, UPPER = 0, 1, 2
 
@@ -237,3 +237,139 @@ def safest_moves(board: chess.Board, depth: int) -> list[chess.Move]:
         elif loss == best_loss:
             safest.append(move)
     return safest
+
+
+MATE_SCORE = 1_000_000
+
+
+def _game_history(board: chess.Board) -> frozenset:
+    """Positions since the last capture or pawn move, including this one.
+
+    Earlier positions can never come back, so these are the only ones a
+    search line can repeat.
+    """
+    past = board.copy()
+    keys = {past._transposition_key()}
+    for _ in range(min(board.halfmove_clock, len(past.move_stack))):
+        past.pop()
+        keys.add(past._transposition_key())
+    return frozenset(keys)
+
+
+def _search_position(
+    board: chess.Board,
+    depth: int,
+    bot_turn: bool,
+    alpha: float,
+    beta: float,
+    ply: int,
+    color: chess.Color,
+    history: frozenset,
+    table: TranspositionTable,
+) -> float:
+    """Full evaluation for ``color``: the bot maximizes, the opponent minimizes.
+
+    Mates score MATE_SCORE minus the ply they happen at, so faster mates win.
+    Repeating a game position, insufficient material and the fifty-move rule
+    are draws. Cutoffs are strict, so ties stay exact.
+    """
+    position = board._transposition_key()
+    if (
+        position in history
+        or board.is_insufficient_material()
+        or board.halfmove_clock >= 100
+    ):
+        return 0
+
+    # The fifty-move rule only matters near the limit; keep it in the key then.
+    remaining_plies = 2 * depth + 1
+    fifty = board.halfmove_clock if board.halfmove_clock + remaining_plies >= 100 else -1
+    key = (position, depth, bot_turn, fifty)
+    hash_move = None
+    entry = table.get(key)
+    if entry is not None:
+        bound, score, hash_move = entry
+        if (
+            bound == EXACT
+            or (bound == LOWER and score > beta)
+            or (bound == UPPER and score < alpha)
+        ):
+            return score
+
+    if bot_turn and depth == 0:
+        if not any(board.legal_moves):
+            score = -(MATE_SCORE - ply) if board.is_check() else 0
+        else:
+            score = static_score(board, color)
+        table[key] = (EXACT, score, None)
+        return score
+
+    moves = _scored_moves(board, checks_first=bot_turn, first=hash_move)
+    if not moves:
+        if board.is_check():
+            score = -(MATE_SCORE - ply) if board.turn == color else MATE_SCORE - ply
+        else:
+            score = 0
+        table[key] = (EXACT, score, None)
+        return score
+
+    alpha_start, beta_start = alpha, beta
+    best_move = None
+    if bot_turn:
+        best = -math.inf
+        for move, _, _ in moves:
+            board.push(move)
+            score = _search_position(
+                board, depth, False, alpha, beta, ply + 1, color, history, table
+            )
+            board.pop()
+            if score > best:
+                best, best_move = score, move
+                alpha = max(alpha, best)
+                if alpha > beta:
+                    break
+    else:
+        best = math.inf
+        for move, _, _ in moves:
+            board.push(move)
+            score = _search_position(
+                board, depth - 1, True, alpha, beta, ply + 1, color, history, table
+            )
+            board.pop()
+            if score < best:
+                best, best_move = score, move
+                beta = min(beta, best)
+                if beta < alpha:
+                    break
+
+    if best < alpha_start:
+        bound = UPPER
+    elif best > beta_start:
+        bound = LOWER
+    else:
+        bound = EXACT
+    table[key] = (bound, best, best_move)
+    return best
+
+
+def best_evaluated_moves(board: chess.Board, depth: int) -> list[chess.Move]:
+    """Moves with the best full evaluation after ``depth`` opponent replies."""
+    color = board.turn
+    history = _game_history(board)
+    table: TranspositionTable = {}
+    best_score = -math.inf
+    best_moves: list[chess.Move] = []
+
+    for move, _, _ in _scored_moves(board, checks_first=True):
+        board.push(move)
+        score = _search_position(
+            board, depth, False, best_score, math.inf, 1, color, history, table
+        )
+        board.pop()
+
+        if score > best_score:
+            best_score = score
+            best_moves = [move]
+        elif score == best_score:
+            best_moves.append(move)
+    return best_moves

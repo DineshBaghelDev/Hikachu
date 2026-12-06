@@ -1,8 +1,6 @@
-"""Positional scoring used to prefer moves among equally safe ones."""
+"""Positional scoring: material plus piece placement, pawns and king play."""
 
 from __future__ import annotations
-
-import math
 
 import chess
 
@@ -107,11 +105,28 @@ def _endgame_kings(board: chess.Board, color: chess.Color) -> int:
     )
 
 
+def _king_at_home(board: chess.Board, color: chess.Color) -> int:
+    """Before the endgame the king belongs on its back rank: castled, or at
+    home with castling still possible."""
+    king = board.king(color)
+    if king is None:
+        return 0
+    back_rank = 0 if color == chess.WHITE else 7
+    file = chess.square_file(king)
+    if chess.square_rank(king) == back_rank and (
+        file in (0, 1, 2, 6, 7) or (file == 4 and board.has_castling_rights(color))
+    ):
+        return 0
+    return -KING_MOVE_PENALTY
+
+
 def evaluate(board: chess.Board, color: chess.Color, endgame: bool) -> int:
     """Positional score of ``board`` from ``color``'s point of view."""
     score = _piece_placement(board, color) - _piece_placement(board, not color)
     if endgame:
         score += _endgame_kings(board, color)
+    else:
+        score += _king_at_home(board, color) - _king_at_home(board, not color)
     return score
 
 
@@ -172,67 +187,8 @@ def material_balance(board: chess.Board, color: chess.Color) -> int:
     )
 
 
-def is_drawn(board: chess.Board) -> bool:
-    """Draws the bot can see coming; any repeated position counts as one."""
-    return (
-        board.is_insufficient_material()
-        or board.halfmove_clock >= 100
-        or board.is_repetition(2)
-        or (not board.is_check() and not any(board.legal_moves))
+def static_score(board: chess.Board, color: chess.Color) -> int:
+    """Material plus position for ``color``. Mates and draws are the search's job."""
+    return MATERIAL_WEIGHT * material_balance(board, color) + evaluate(
+        board, color, is_endgame(board)
     )
-
-
-def score_position(board: chess.Board, color: chess.Color, endgame: bool) -> float:
-    """Material plus position for ``color``; mates are infinite, draws are 0."""
-    if board.is_check() and not any(board.legal_moves):
-        return -math.inf if board.turn == color else math.inf
-    if is_drawn(board):
-        return 0
-    return MATERIAL_WEIGHT * material_balance(board, color) + evaluate(board, color, endgame)
-
-
-def lookahead_preference(board: chess.Board, move: chess.Move) -> float:
-    """Score after ``move`` and the opponent's best reply, so plans like
-    pushing their king to the edge count only if the king can't run back."""
-    color = board.turn
-    endgame = is_endgame(board)
-    penalty = 0
-    if (
-        not endgame
-        and board.piece_type_at(move.from_square) == chess.KING
-        and not board.is_castling(move)
-    ):
-        penalty = KING_MOVE_PENALTY
-
-    board.push(move)
-    try:
-        if board.is_checkmate():
-            return math.inf
-        if is_drawn(board):
-            return 0 - penalty
-        worst = math.inf
-        for reply in board.legal_moves:
-            board.push(reply)
-            worst = min(worst, score_position(board, color, endgame))
-            board.pop()
-        return worst - penalty
-    finally:
-        board.pop()
-
-
-def move_preference(board: chess.Board, move: chess.Move) -> int:
-    """Positional score after ``move`` for the side making it."""
-    color = board.turn
-    endgame = is_endgame(board)
-    penalty = 0
-    if (
-        not endgame
-        and board.piece_type_at(move.from_square) == chess.KING
-        and not board.is_castling(move)
-    ):
-        penalty = KING_MOVE_PENALTY
-
-    board.push(move)
-    score = evaluate(board, color, endgame)
-    board.pop()
-    return score - penalty
