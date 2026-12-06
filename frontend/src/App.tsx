@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react"
-import { ChartNoAxesColumnIncreasing, Copy, Plus, Search, SlidersHorizontal, X } from "lucide-react"
+import { ChartNoAxesColumnIncreasing, Copy, Plus, Search, SlidersHorizontal, Trophy, X } from "lucide-react"
 
 import { Chessboard } from "@/components/Chessboard"
 import { BoardEditor, initialFen } from "@/components/BoardEditor"
+import { Tournaments } from "@/components/Tournaments"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/toast"
 
@@ -31,7 +32,7 @@ type GameSort = "newest" | "oldest" | "longest"
 
 function gameIdFromPath() {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, "")
-  if (path === "analytics") return ""
+  if (path === "analytics" || path === "tournaments") return ""
   try {
     return path ? decodeURIComponent(path) : ""
   } catch {
@@ -52,6 +53,7 @@ function App() {
   const [activeGame, setActiveGame] = useState<Game | null>(null)
   const [routeId, setRouteId] = useState(gameIdFromPath)
   const [analyticsPage, setAnalyticsPage] = useState(window.location.pathname.replace(/^\/+|\/+$/g, "") === "analytics")
+  const [tournamentsPage, setTournamentsPage] = useState(window.location.pathname.replace(/^\/+|\/+$/g, "") === "tournaments")
   const [dialogOpen, setDialogOpen] = useState(false)
   const [white, setWhite] = useState<Player>("human")
   const [black, setBlack] = useState<Player>("human")
@@ -93,6 +95,7 @@ function App() {
     function onPopState() {
       setRouteId(gameIdFromPath())
       setAnalyticsPage(window.location.pathname.replace(/^\/+|\/+$/g, "") === "analytics")
+      setTournamentsPage(window.location.pathname.replace(/^\/+|\/+$/g, "") === "tournaments")
     }
     window.addEventListener("popstate", onPopState)
     return () => window.removeEventListener("popstate", onPopState)
@@ -121,6 +124,15 @@ function App() {
     if (dialogOpen && !element.open) element.showModal()
     if (!dialogOpen && element.open) element.close()
   }, [dialogOpen])
+
+  function openTournamentGame(gameId: string) {
+    // Tournament games are saved on the server, so reload the list before opening one.
+    setGamesLoading(true)
+    setReloadGames((value) => value + 1)
+    window.history.pushState(null, "", `/${encodeURIComponent(gameId)}`)
+    setTournamentsPage(false)
+    setRouteId(gameId)
+  }
 
   async function startGame() {
     setCreatingGame(true)
@@ -204,8 +216,8 @@ function App() {
     <main className={`${activeGame ? "h-dvh overflow-hidden" : "min-h-screen"} px-5 py-6 text-[#e9e9e6] sm:px-8 lg:px-12`}>
       <div className={`mx-auto max-w-[1360px] ${activeGame ? "flex h-full flex-col" : ""}`}>
         <header className={`${activeGame ? "mb-3 shrink-0" : "mb-8"} flex items-center justify-between border-b border-white/10 pb-5`}>
-          <a href="/" onClick={(event) => { event.preventDefault(); window.history.pushState(null, "", "/"); setRouteId(""); setAnalyticsPage(false) }} className="font-heading text-lg font-semibold tracking-tight text-white">Hikachu</a>
-          {!activeGame && <nav aria-label="Main navigation" className="flex items-center gap-1"><a href="/" onClick={(event) => { event.preventDefault(); window.history.pushState(null, "", "/"); setRouteId(""); setAnalyticsPage(false) }} aria-current={!analyticsPage ? "page" : undefined} className={`rounded-md px-3 py-2 text-sm ${!analyticsPage ? "text-white" : "text-[#999c94] hover:text-white"}`}>Games</a><a href="/analytics" onClick={(event) => { event.preventDefault(); window.history.pushState(null, "", "/analytics"); setRouteId(""); setAnalyticsPage(true) }} aria-current={analyticsPage ? "page" : undefined} className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm ${analyticsPage ? "text-[#c5e49c]" : "text-[#999c94] hover:text-white"}`}><ChartNoAxesColumnIncreasing size={15} /> Bot analytics</a></nav>}
+          <a href="/" onClick={(event) => { event.preventDefault(); window.history.pushState(null, "", "/"); setRouteId(""); setAnalyticsPage(false); setTournamentsPage(false) }} className="font-heading text-lg font-semibold tracking-tight text-white">Hikachu</a>
+          {!activeGame && <nav aria-label="Main navigation" className="flex items-center gap-1"><a href="/" onClick={(event) => { event.preventDefault(); window.history.pushState(null, "", "/"); setRouteId(""); setAnalyticsPage(false); setTournamentsPage(false) }} aria-current={!analyticsPage && !tournamentsPage ? "page" : undefined} className={`rounded-md px-3 py-2 text-sm ${!analyticsPage && !tournamentsPage ? "text-white" : "text-[#999c94] hover:text-white"}`}>Games</a><a href="/analytics" onClick={(event) => { event.preventDefault(); window.history.pushState(null, "", "/analytics"); setRouteId(""); setAnalyticsPage(true); setTournamentsPage(false) }} aria-current={analyticsPage ? "page" : undefined} className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm ${analyticsPage ? "text-[#c5e49c]" : "text-[#999c94] hover:text-white"}`}><ChartNoAxesColumnIncreasing size={15} /> Bot analytics</a><a href="/tournaments" onClick={(event) => { event.preventDefault(); window.history.pushState(null, "", "/tournaments"); setRouteId(""); setAnalyticsPage(false); setTournamentsPage(true) }} aria-current={tournamentsPage ? "page" : undefined} className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm ${tournamentsPage ? "text-[#c5e49c]" : "text-[#999c94] hover:text-white"}`}><Trophy size={15} /> Tournaments</a></nav>}
           {activeGame && <Button variant="outline" size="sm" onClick={() => setDialogOpen(true)} className="gap-2 border-white/15 bg-transparent text-[#d8d9d4] hover:bg-white/10 hover:text-white"><Plus size={15} /> New game</Button>}
         </header>
 
@@ -214,6 +226,8 @@ function App() {
             <p role={gamesLoading ? "status" : "alert"} className="text-sm text-[#999c94]">{gamesLoading ? "Loading games…" : analyticsPage ? "Could not load bot analytics." : "Could not load this game."}</p>
             {gamesLoadFailed && <Button variant="outline" onClick={() => { setGamesLoading(true); setReloadGames((value) => value + 1) }} className="border-white/15 bg-transparent text-[#e9e9e6] hover:bg-white/10">Retry</Button>}
           </div>
+        ) : !activeGame && tournamentsPage ? (
+          <Tournaments bots={BOT_NAMES.map((bot) => ({ value: bot, label: playerName(bot, "Human") }))} onOpenGame={openTournamentGame} />
         ) : !activeGame && analyticsPage ? (
           <BotAnalytics games={games} />
         ) : !activeGame ? (

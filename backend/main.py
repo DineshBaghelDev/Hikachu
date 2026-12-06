@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ import chess.svg
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 from bots import BOT_CHOOSERS, choose_move
+import tournament
 
 DATABASE_PATH = Path(__file__).with_name("hikachu.sqlite3")
 MAX_GAME_LENGTH = 512
@@ -30,6 +32,9 @@ class MoveRequest(BaseModel):
     source: str
     destination: str
     promotion: Literal["q", "r", "b", "n"] | None = None
+
+
+BotName = Literal["random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham"]
 
 
 class GameCreateRequest(BaseModel):
@@ -136,6 +141,26 @@ def initialize_database() -> None:
                 "SELECT id, white, black, created_at, pgn FROM games_legacy"
             )
             connection.execute("DROP TABLE games_legacy")
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS tournaments (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                participants TEXT NOT NULL,
+                starting_fen TEXT NOT NULL,
+                total_games INTEGER NOT NULL
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS tournament_games (
+                tournament_id TEXT NOT NULL REFERENCES tournaments (id),
+                game_id TEXT NOT NULL REFERENCES games (id),
+                white TEXT NOT NULL,
+                black TEXT NOT NULL,
+                result TEXT NOT NULL,
+                termination TEXT NOT NULL,
+                PRIMARY KEY (tournament_id, game_id)
+            )"""
+        )
         connection.commit()
 
 
@@ -367,6 +392,184 @@ def move_piece(move: MoveRequest) -> PositionResponse:
 
     board.push(candidate)
     return PositionResponse.from_board(board)
+
+
+class TournamentCreateRequest(BaseModel):
+    participants: list[BotName] = Field(min_length=2)
+    fen: str = chess.STARTING_FEN
+
+
+class TournamentGameResponse(BaseModel):
+    game_id: str
+    white: BotName
+    black: BotName
+    result: str
+    termination: str
+    moves: int
+
+
+class StandingResponse(BaseModel):
+    rank: int
+    bot: BotName
+    points: float
+    played: int
+    wins: int
+    draws: int
+    losses: int
+    white_points: float
+    black_points: float
+    tiebreak: float
+
+
+class TournamentResponse(BaseModel):
+    id: str
+    created_at: str
+    participants: list[BotName]
+    starting_fen: str
+    total_games: int
+    completed_games: int
+    status: Literal["running", "finished", "interrupted"]
+    standings: list[StandingResponse]
+    games: list[TournamentGameResponse]
+
+
+def save_tournament_game(
+    tournament_id: str, white: str, black: str, moves: list[str], result: str, termination: str
+) -> None:
+    """Store a finished tournament game as a normal game, linked to its tournament."""
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        row = connection.execute(
+            "SELECT starting_fen FROM tournaments WHERE id = ?", (tournament_id,)
+        ).fetchone()
+        board = chess.Board(row[0])
+        for move in moves:
+            board.push_uci(move)
+
+        game_id = str(uuid4())
+        pgn_game = chess.pgn.Game.from_board(board)
+        pgn_game.headers["Event"] = "Hikachu tournament"
+        pgn_game.headers["Site"] = "Hikachu"
+        pgn_game.headers["Date"] = datetime.now(timezone.utc).strftime("%Y.%m.%d")
+        pgn_game.headers["GameId"] = game_id
+        pgn_game.headers["TournamentId"] = tournament_id
+        pgn_game.headers["White"] = white.title()
+        pgn_game.headers["Black"] = black.title()
+        pgn_game.headers["Result"] = result
+        pgn_game.headers["Termination"] = termination
+
+        connection.execute(
+            "INSERT INTO games (id, white, black, created_at, pgn) VALUES (?, ?, ?, ?, ?)",
+            (game_id, white, black, datetime.now(timezone.utc).isoformat(), export_pgn(pgn_game)),
+        )
+        connection.execute(
+            "INSERT INTO tournament_games (tournament_id, game_id, white, black, result, termination) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (tournament_id, game_id, white, black, result, termination),
+        )
+        connection.commit()
+
+
+def tournament_response(connection: sqlite3.Connection, row: tuple) -> TournamentResponse:
+    tournament_id, created_at, participants_json, starting_fen, total_games = row
+    participants = json.loads(participants_json)
+    games = connection.execute(
+        "SELECT tg.game_id, tg.white, tg.black, tg.result, tg.termination, g.pgn "
+        "FROM tournament_games tg JOIN games g ON g.id = tg.game_id "
+        "WHERE tg.tournament_id = ? ORDER BY g.created_at",
+        (tournament_id,),
+    ).fetchall()
+    completed = len(games)
+    if completed >= total_games:
+        status = "finished"
+    elif tournament.is_running(tournament_id):
+        status = "running"
+    else:
+        status = "interrupted"  # The server restarted before every game finished.
+
+    def move_count(pgn_text: str) -> int:
+        game = chess.pgn.read_game(StringIO(pgn_text))
+        return sum(1 for _ in game.mainline_moves()) if game else 0
+
+    return TournamentResponse(
+        id=tournament_id,
+        created_at=created_at,
+        participants=participants,
+        starting_fen=starting_fen,
+        total_games=total_games,
+        completed_games=completed,
+        status=status,
+        standings=[
+            StandingResponse(**standing)
+            for standing in tournament.standings(
+                participants, [(white, black, result) for _, white, black, result, _, _ in games]
+            )
+        ],
+        games=[
+            TournamentGameResponse(
+                game_id=game_id, white=white, black=black, result=result,
+                termination=termination, moves=move_count(pgn_text),
+            )
+            for game_id, white, black, result, termination, pgn_text in games
+        ],
+    )
+
+
+@app.post("/api/tournaments")
+def create_tournament(request: TournamentCreateRequest) -> TournamentResponse:
+    initialize_database()
+    participants = list(dict.fromkeys(request.participants))
+    if len(participants) < 2:
+        raise HTTPException(status_code=400, detail="Choose at least two different bots.")
+    try:
+        starting_board = chess.Board(request.fen)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid FEN.") from exc
+    if not starting_board.is_valid() or starting_board.is_game_over():
+        raise HTTPException(status_code=400, detail="Invalid starting position.")
+
+    tournament_id = str(uuid4())
+    games = tournament.pairings(participants)
+    row = (
+        tournament_id,
+        datetime.now(timezone.utc).isoformat(),
+        json.dumps(participants),
+        starting_board.fen(),
+        len(games),
+    )
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        connection.execute(
+            "INSERT INTO tournaments (id, created_at, participants, starting_fen, total_games) "
+            "VALUES (?, ?, ?, ?, ?)",
+            row,
+        )
+        connection.commit()
+        tournament.run_tournament(tournament_id, games, starting_board.fen(), save_tournament_game)
+        return tournament_response(connection, row)
+
+
+@app.get("/api/tournaments")
+def list_tournaments() -> list[TournamentResponse]:
+    initialize_database()
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        rows = connection.execute(
+            "SELECT id, created_at, participants, starting_fen, total_games "
+            "FROM tournaments ORDER BY created_at DESC"
+        ).fetchall()
+        return [tournament_response(connection, row) for row in rows]
+
+
+@app.get("/api/tournaments/{tournament_id}")
+def get_tournament(tournament_id: str) -> TournamentResponse:
+    initialize_database()
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        row = connection.execute(
+            "SELECT id, created_at, participants, starting_fen, total_games "
+            "FROM tournaments WHERE id = ?",
+            (tournament_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Tournament not found.")
+        return tournament_response(connection, row)
 
 
 @app.get("/api/health")
