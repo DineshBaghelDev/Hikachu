@@ -192,9 +192,16 @@ def piece_terms(board: chess.Board, color: chess.Color) -> int:
     if rooks & seventh and (enemy_pawns & seventh or board.kings & board.occupied_co[not color] & eighth):
         score += ROOK_ON_SEVENTH * chess.popcount(rooks & seventh)
     if chess.popcount(rooks) >= 2:
-        first, second = list(chess.scan_forward(rooks))[:2]
-        if board.attacks_mask(first) & chess.BB_SQUARES[second]:
-            score += ROOKS_DOUBLED if chess.square_file(first) == chess.square_file(second) else ROOKS_CONNECTED
+        # The best pair of rooks that defend each other (any pair, so a third
+        # rook after a promotion scores the same from either side of the board).
+        squares = list(chess.scan_forward(rooks))
+        pairs = [
+            ROOKS_DOUBLED if chess.square_file(first) == chess.square_file(second) else ROOKS_CONNECTED
+            for i, first in enumerate(squares) for second in squares[i + 1:]
+            if board.attacks_mask(first) & chess.BB_SQUARES[second]
+        ]
+        if pairs:
+            score += max(pairs)
     return score
 
 
