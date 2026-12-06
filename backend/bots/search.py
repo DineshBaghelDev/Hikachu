@@ -445,6 +445,8 @@ DELTA_MARGIN = 200  # Quiescence: skip captures that can't get within two pawns 
 LATE_PAWN_SQUARES = {chess.WHITE: chess.BB_RANK_6 | chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_3 | chess.BB_RANK_2}
 
 
+LAZY_MARGIN = 350  # The full score is within this of material in 99% of middlegames.
+LAZY_PIECES = 2  # Only while both sides have this many pieces: endgame knowledge strays further.
 FUTILITY_DEPTH = 2
 FUTILITY_MARGIN = 150  # Per remaining ply.
 MOVE_HINT_LIMIT = 500_000
@@ -502,6 +504,14 @@ def late_pawn_push(board: chess.Board, move: chess.Move) -> bool:
     )
 
 
+def _has_pieces(board: chess.Board, count: int) -> bool:
+    pieces = board.occupied & ~board.pawns & ~board.kings
+    return (
+        chess.popcount(pieces & board.occupied_co[chess.WHITE]) >= count
+        and chess.popcount(pieces & board.occupied_co[chess.BLACK]) >= count
+    )
+
+
 class _SearchTimeout(Exception):
     pass
 
@@ -543,8 +553,10 @@ class _TimedSearch:
         null_move: bool = False,
         move_hints: dict | None = None,
         futility: bool = False,
+        lazy_eval: Callable[[chess.Board, chess.Color], int] | None = None,
     ) -> None:
         self.board = board
+        self.lazy_eval = lazy_eval
         self.move_hints = move_hints  # Best move per position, whatever the depth.
         self.futility = futility
         self.use_killers = killers
@@ -705,7 +717,17 @@ class _TimedSearch:
         else:
             if not board.legal_moves:
                 return self._draw()  # Stalemate: no static score can see this.
-            stand_pat = self.evaluate(board, board.turn)
+            stand_pat = None
+            if self.lazy_eval is not None and _has_pieces(board, LAZY_PIECES):
+                # A cheap score first: if it's far outside the window, the full
+                # judgement can't bring it back.
+                rough = self.lazy_eval(board, board.turn)
+                if rough - LAZY_MARGIN >= beta:
+                    return rough - LAZY_MARGIN
+                if rough + LAZY_MARGIN <= alpha:
+                    stand_pat = rough + LAZY_MARGIN  # At most alpha: an upper bound.
+            if stand_pat is None:
+                stand_pat = self.evaluate(board, board.turn)
             if stand_pat >= beta or qply >= MAX_QUIESCENCE_PLIES:
                 return stand_pat
             best = stand_pat
@@ -765,6 +787,7 @@ def timed_search(
     null_move: bool = False,
     move_hints: dict | None = None,
     futility: bool = False,
+    lazy_eval: Callable[[chess.Board, chess.Color], int] | None = None,
 ) -> list[chess.Move]:
     """Best moves from the deepest iteration finished within ``time_limit``.
 
@@ -777,6 +800,8 @@ def timed_search(
     the best move found in each position, tried first at any depth.
     ``futility`` cuts nodes near the leaves that are far above beta, and
     skips quiet moves where the position is far below alpha.
+    ``lazy_eval``: a cheap score tried first in quiescence while pieces
+    remain; the full evaluation runs only when it lands near the window.
     ``contempt``: when the root side is ahead by CONTEMPT_MARGIN, a draw
     counts as that much below zero for it (it avoids repetitions); when
     behind, that much above (it welcomes them).
@@ -793,7 +818,7 @@ def timed_search(
         draw_score = -contempt if standing > CONTEMPT_MARGIN else contempt if standing < -CONTEMPT_MARGIN else 0
     search = _TimedSearch(
         board, evaluate, time.perf_counter() + time_limit, extend_pawn_pushes, see_pruning, draw_score,
-        killers, null_move, move_hints, futility,
+        killers, null_move, move_hints, futility, lazy_eval,
     )
     last_search_info.clear()
     gives_check = _check_detector(board)
