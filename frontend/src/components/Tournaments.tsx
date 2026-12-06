@@ -53,6 +53,8 @@ export function Tournaments({ bots, onOpenGame }: { bots: BotOption[]; onOpenGam
   const label = (bot: string) => bots.find((option) => option.value === bot)?.label ?? bot
   const anyRunning = tournaments.some((tournament) => tournament.status === "running")
   const selected = tournaments.find((tournament) => tournament.id === selectedId) ?? tournaments[0] ?? null
+  const [detail, setDetail] = useState<Tournament | null>(null)
+  const selectedKey = selected?.id ?? ""
   const gameCount = participants.length * (participants.length - 1)
 
   useEffect(() => {
@@ -70,6 +72,21 @@ export function Tournaments({ bots, onOpenGame }: { bots: BotOption[]; onOpenGam
       })
     return () => controller.abort()
   }, [refresh, toast])
+
+  // The list carries standings only; the selected tournament's games come from its own endpoint.
+  useEffect(() => {
+    if (!selectedKey) return
+    const controller = new AbortController()
+    fetch(`/api/tournaments/${selectedKey}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load tournament")
+        setDetail((await response.json()) as Tournament)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) toast("Could not load this tournament's games.")
+      })
+    return () => controller.abort()
+  }, [selectedKey, refresh, toast])
 
   useEffect(() => {
     if (!anyRunning) return
@@ -123,13 +140,13 @@ export function Tournaments({ bots, onOpenGame }: { bots: BotOption[]; onOpenGam
       <div>
         {loading ? <p role="status" className="py-8 text-sm text-[#999c94]">Loading tournaments…</p>
           : !selected ? <div className="flex min-h-[220px] flex-col items-start justify-center border-y border-white/10"><p className="text-sm text-[#999c94]">No tournaments yet. Pick some bots and start one.</p></div>
-          : <TournamentDetail tournament={selected} label={label} onOpenGame={onOpenGame} />}
+          : <TournamentDetail tournament={detail?.id === selected.id ? detail : selected} gamesLoading={detail?.id !== selected.id} label={label} onOpenGame={onOpenGame} />}
       </div>
     </div>
   </section>
 }
 
-function TournamentDetail({ tournament, label, onOpenGame }: { tournament: Tournament; label: (bot: string) => string; onOpenGame: (gameId: string) => void }) {
+function TournamentDetail({ tournament, gamesLoading, label, onOpenGame }: { tournament: Tournament; gamesLoading: boolean; label: (bot: string) => string; onOpenGame: (gameId: string) => void }) {
   const progress = tournament.total_games ? Math.round(tournament.completed_games / tournament.total_games * 100) : 0
   const leader = tournament.standings[0]
 
@@ -152,7 +169,7 @@ function TournamentDetail({ tournament, label, onOpenGame }: { tournament: Tourn
 
     <div className="overflow-hidden rounded-xl border border-white/10 bg-[#181a17]">
       <div className="border-b border-white/10 px-4 py-4"><h2 className="text-sm font-medium text-white">Games</h2><p className="mt-1 text-xs text-[#858981]">Finished games appear as they complete. Open one to replay it.</p></div>
-      {tournament.games.length === 0 ? <p className="px-4 py-8 text-sm text-[#999c94]">No games finished yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm">
+      {gamesLoading ? <p role="status" className="px-4 py-8 text-sm text-[#999c94]">Loading games…</p> : tournament.games.length === 0 ? <p className="px-4 py-8 text-sm text-[#999c94]">No games finished yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm">
         <thead className="text-xs text-[#858981]"><tr className="border-b border-white/5"><th className="px-4 py-3 font-medium">White</th><th className="px-3 py-3 font-medium">Black</th><th className="px-3 py-3 font-medium">Result</th><th className="px-3 py-3 font-medium">Ending</th><th className="px-3 py-3 text-right font-medium">Moves</th><th className="px-4 py-3"><span className="sr-only">Open</span></th></tr></thead>
         <tbody className="divide-y divide-white/5">{tournament.games.map((game) => <tr key={game.game_id}><td className="px-4 py-3 text-white">{label(game.white)}</td><td className="px-3 py-3 text-white">{label(game.black)}</td><td className="px-3 py-3 tabular-nums text-[#d8d9d4]">{game.result.replace("1/2-1/2", "½–½").replace("-", "–")}</td><td className="px-3 py-3 text-[#999c94]">{formatEnding(game.termination)}</td><td className="px-3 py-3 text-right tabular-nums text-[#d8d9d4]">{Math.ceil(game.moves / 2)}</td><td className="px-4 py-3 text-right"><button onClick={() => onOpenGame(game.game_id)} className="text-sm text-[#c5e49c] hover:underline">Open</button></td></tr>)}</tbody>
       </table></div>}
