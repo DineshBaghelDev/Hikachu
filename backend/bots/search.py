@@ -609,6 +609,8 @@ class _TimedSearch:
             if qply >= MAX_QUIESCENCE_PLIES:
                 return self.evaluate(board, board.turn)
         else:
+            if not board.legal_moves:
+                return self._draw()  # Stalemate: no static score can see this.
             stand_pat = self.evaluate(board, board.turn)
             if stand_pat >= beta or qply >= MAX_QUIESCENCE_PLIES:
                 return stand_pat
