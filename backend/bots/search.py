@@ -445,6 +445,8 @@ DELTA_MARGIN = 200  # Quiescence: skip captures that can't get within two pawns 
 LATE_PAWN_SQUARES = {chess.WHITE: chess.BB_RANK_6 | chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_3 | chess.BB_RANK_2}
 
 
+NULL_MOVE_MIN_DEPTH = 3
+NULL_MOVE_REDUCTION = 2
 PROMOTING_RANK = {chess.WHITE: chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_2}
 SEE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 100}
 CONTEMPT_MARGIN = 100  # Root score (centipawns) that counts as ahead or behind.
@@ -534,8 +536,14 @@ class _TimedSearch:
         extend_pawn_pushes: bool = False,
         see_pruning: bool = False,
         draw_score: int = 0,
+        killers: bool = False,
+        null_move: bool = False,
     ) -> None:
         self.board = board
+        self.use_killers = killers
+        self.null_move = null_move
+        self.killers: dict[int, list[chess.Move]] = {}
+        self.move_history: dict[tuple[bool, int, int], int] = {}
         self.extend_pawn_pushes = extend_pawn_pushes
         self.see_pruning = see_pruning
         self.draw_score = draw_score  # A draw's value for the side moving at the root.
@@ -551,6 +559,28 @@ class _TimedSearch:
         self.nodes += 1
         if self.enforce_deadline and self.nodes & 63 == 0 and time.perf_counter() > self.deadline:
             raise _SearchTimeout
+
+    def _order_quiet(self, moves: list, ply: int, hash_move: chess.Move | None) -> list:
+        """Keep the hash move, checks and captures where they are; among the
+        remaining quiet moves try this ply's killers first, then the moves
+        that caused cutoffs most often elsewhere (history)."""
+        forcing = [item for item in moves if item[1] or item[2] or item[0].promotion or item[0] == hash_move]
+        quiet = [item for item in moves if not (item[1] or item[2] or item[0].promotion or item[0] == hash_move)]
+        killers = self.killers.get(ply, ())
+        turn = self.board.turn
+        quiet.sort(key=lambda item: (
+            item[0] not in killers,
+            -self.move_history.get((turn, item[0].from_square, item[0].to_square), 0),
+        ))
+        return forcing + quiet
+
+    def _remember_cutoff(self, move: chess.Move, ply: int, depth: int) -> None:
+        killers = self.killers.setdefault(ply, [])
+        if move not in killers:
+            killers.insert(0, move)
+            del killers[2:]
+        key = (self.board.turn, move.from_square, move.to_square)
+        self.move_history[key] = self.move_history.get(key, 0) + depth * depth
 
     def _draw(self) -> int:
         return self.draw_score if self.board.turn == self.root_color else -self.draw_score
@@ -579,9 +609,26 @@ class _TimedSearch:
                 return score
 
         in_check = board.is_check()
+        if (
+            self.null_move and depth >= NULL_MOVE_MIN_DEPTH and not in_check
+            and abs(beta) < MATE_THRESHOLD
+            and board.occupied_co[board.turn] & ~(board.pawns | board.kings)  # Zugzwang is rare with pieces.
+            and self.evaluate(board, board.turn) >= beta
+        ):
+            # Pass: if a shallower search still beats beta, a real move will too.
+            reduction = NULL_MOVE_REDUCTION + (1 if depth > 6 else 0)
+            board.push(chess.Move.null())
+            try:
+                score = -self.negamax(depth - 1 - reduction, -beta, -beta + 1, ply + 1, extensions)
+            finally:
+                board.pop()
+            if score >= beta:
+                return beta
         moves = _scored_moves(board, checks_first=board.turn == self.root_color, first=hash_move)
         if not moves:
             return -(MATE_SCORE - ply) if in_check else self._draw()
+        if self.use_killers:
+            moves = self._order_quiet(moves, ply, hash_move)
 
         alpha_start = alpha
         best, best_move = -MATE_SCORE - 1, None
@@ -610,6 +657,8 @@ class _TimedSearch:
             if score > alpha:
                 alpha = score
             if alpha >= beta:
+                if self.use_killers and not capture and not move.promotion:
+                    self._remember_cutoff(move, ply, depth)
                 break
 
         bound = UPPER if best <= alpha_start else LOWER if best >= beta else EXACT
@@ -689,12 +738,16 @@ def timed_search(
     extend_pawn_pushes: bool = False,
     see_pruning: bool = False,
     contempt: int = 0,
+    killers: bool = False,
+    null_move: bool = False,
 ) -> list[chess.Move]:
     """Best moves from the deepest iteration finished within ``time_limit``.
 
     Checks extend the search by a ply (up to MAX_CHECK_EXTENSIONS per line);
     with ``extend_pawn_pushes`` so do pawn pushes to the 6th and 7th rank.
     ``see_pruning`` skips captures that lose material in quiescence.
+    ``killers`` orders quiet moves by killer and history heuristics;
+    ``null_move`` prunes lines where passing still beats beta.
     ``contempt``: when the root side is ahead by CONTEMPT_MARGIN, a draw
     counts as that much below zero for it (it avoids repetitions); when
     behind, that much above (it welcomes them).
@@ -710,7 +763,8 @@ def timed_search(
         standing = evaluate(board, board.turn)
         draw_score = -contempt if standing > CONTEMPT_MARGIN else contempt if standing < -CONTEMPT_MARGIN else 0
     search = _TimedSearch(
-        board, evaluate, time.perf_counter() + time_limit, extend_pawn_pushes, see_pruning, draw_score
+        board, evaluate, time.perf_counter() + time_limit, extend_pawn_pushes, see_pruning, draw_score,
+        killers, null_move,
     )
     last_search_info.clear()
     gives_check = _check_detector(board)
@@ -744,3 +798,20 @@ def timed_search(
         if abs(best) > MATE_THRESHOLD:
             break  # A forced mate either way; deeper search won't change it.
     return best_moves
+
+
+def score_after(
+    board: chess.Board,
+    move: chess.Move,
+    evaluate: Callable[[chess.Board, chess.Color], int],
+    depth: int,
+    see_pruning: bool = True,
+) -> int:
+    """The mover's score for ``move``, looking ``depth`` replies ahead
+    (plus quiescence). For checking one candidate move cheaply."""
+    search = _TimedSearch(board, evaluate, math.inf, see_pruning=see_pruning)
+    board.push(move)
+    try:
+        return -search.negamax(depth, -MATE_SCORE - 1, MATE_SCORE + 1, 1, 0)
+    finally:
+        board.pop()
