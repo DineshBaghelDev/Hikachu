@@ -420,6 +420,17 @@ LMR_FULL_MOVES = 3  # Moves searched at full depth before reductions start.
 LMR_MIN_DEPTH = 3
 MATE_THRESHOLD = MATE_SCORE - 1000
 DELTA_MARGIN = 200  # Quiescence: skip captures that can't get within two pawns of alpha.
+# Pawn pushes to these squares (6th and 7th rank for each side) may be extended.
+LATE_PAWN_SQUARES = {chess.WHITE: chess.BB_RANK_6 | chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_3 | chess.BB_RANK_2}
+
+
+def late_pawn_push(board: chess.Board, move: chess.Move) -> bool:
+    """A pawn stepping to its 6th or 7th rank, close enough to queen that
+    the search should look one move further."""
+    return bool(
+        board.pawns & chess.BB_SQUARES[move.from_square]
+        and LATE_PAWN_SQUARES[board.turn] & chess.BB_SQUARES[move.to_square]
+    )
 
 
 class _SearchTimeout(Exception):
@@ -456,8 +467,10 @@ class _TimedSearch:
         board: chess.Board,
         evaluate: Callable[[chess.Board, chess.Color], int],
         deadline: float,
+        extend_pawn_pushes: bool = False,
     ) -> None:
         self.board = board
+        self.extend_pawn_pushes = extend_pawn_pushes
         self.evaluate = evaluate
         self.deadline = deadline
         self.root_color = board.turn
@@ -502,12 +515,13 @@ class _TimedSearch:
         alpha_start = alpha
         best, best_move = -MATE_SCORE - 1, None
         for index, (move, capture, gives_check) in enumerate(moves):
-            extend = 1 if gives_check and extensions < MAX_CHECK_EXTENSIONS else 0
+            forcing = gives_check or (self.extend_pawn_pushes and late_pawn_push(board, move))
+            extend = 1 if forcing and extensions < MAX_CHECK_EXTENSIONS else 0
             child_depth = depth - 1 + extend
             reduce = int(
                 depth >= LMR_MIN_DEPTH
                 and index >= LMR_FULL_MOVES
-                and not (capture or gives_check or move.promotion or in_check)
+                and not (capture or forcing or move.promotion or in_check)
             )
             board.push(move)
             try:
@@ -591,9 +605,12 @@ def timed_search(
     time_limit: float,
     root_bonus: Callable[[chess.Board, chess.Move], int] | None = None,
     max_depth: int = 30,
+    extend_pawn_pushes: bool = False,
 ) -> list[chess.Move]:
     """Best moves from the deepest iteration finished within ``time_limit``.
 
+    Checks extend the search by a ply (up to MAX_CHECK_EXTENSIONS per line);
+    with ``extend_pawn_pushes`` so do pawn pushes to the 6th and 7th rank.
     Depth 1 always completes. Ties at the root are kept: each root move is
     searched with a window just below the best score, so equal scores are exact.
     """
@@ -601,7 +618,7 @@ def timed_search(
     if len(legal) <= 1:
         return legal
 
-    search = _TimedSearch(board, evaluate, time.perf_counter() + time_limit)
+    search = _TimedSearch(board, evaluate, time.perf_counter() + time_limit, extend_pawn_pushes)
     last_search_info.clear()
     gives_check = _check_detector(board)
     order = [move for move, _, _ in _scored_moves(board, checks_first=True)]
@@ -615,7 +632,8 @@ def timed_search(
         try:
             for move in order:
                 bonus = bonuses[move]
-                extend = 1 if MAX_CHECK_EXTENSIONS and gives_check(move) else 0
+                forcing = gives_check(move) or (extend_pawn_pushes and late_pawn_push(board, move))
+                extend = 1 if MAX_CHECK_EXTENSIONS and forcing else 0
                 board.push(move)
                 try:
                     score = -search.negamax(depth - 1 + extend, -MATE_SCORE - 1, -(best - bonus - 1), 1, extend) + bonus
