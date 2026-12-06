@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
 
 import chess
 
@@ -81,6 +82,23 @@ def _check_detector(board: chess.Board):
         return bool(attacks & king_mask)
 
     return gives_check
+
+
+def _captures_first(
+    board: chess.Board, first: chess.Move | None = None
+) -> list[tuple[chess.Move, int, bool]]:
+    """Cheap ordering by capture value only; the check flag is not computed."""
+    scored = sorted(
+        ((move, capture_value(board, move), False) for move in board.legal_moves),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    if first is not None:
+        for index, item in enumerate(scored):
+            if item[0] == first:
+                scored.insert(0, scored.pop(index))
+                break
+    return scored
 
 
 def _scored_moves(
@@ -266,6 +284,7 @@ def _search_position(
     color: chess.Color,
     history: frozenset,
     table: TranspositionTable,
+    evaluate: Callable[[chess.Board, chess.Color], float] = static_score,
 ) -> float:
     """Full evaluation for ``color``: the bot maximizes, the opponent minimizes.
 
@@ -300,11 +319,16 @@ def _search_position(
         if not any(board.legal_moves):
             score = -(MATE_SCORE - ply) if board.is_check() else 0
         else:
-            score = static_score(board, color)
+            score = evaluate(board, color)
         table[key] = (EXACT, score, None)
         return score
 
-    moves = _scored_moves(board, checks_first=bot_turn, first=hash_move)
+    if not bot_turn and depth == 1:
+        # The opponent's last move before the leaves: ordering by captures is
+        # nearly as good and much cheaper than checks plus positional bonus.
+        moves = _captures_first(board, first=hash_move)
+    else:
+        moves = _scored_moves(board, checks_first=bot_turn, first=hash_move)
     if not moves:
         if board.is_check():
             score = -(MATE_SCORE - ply) if board.turn == color else MATE_SCORE - ply
@@ -320,7 +344,7 @@ def _search_position(
         for move, _, _ in moves:
             board.push(move)
             score = _search_position(
-                board, depth, False, alpha, beta, ply + 1, color, history, table
+                board, depth, False, alpha, beta, ply + 1, color, history, table, evaluate
             )
             board.pop()
             if score > best:
@@ -333,7 +357,7 @@ def _search_position(
         for move, _, _ in moves:
             board.push(move)
             score = _search_position(
-                board, depth - 1, True, alpha, beta, ply + 1, color, history, table
+                board, depth - 1, True, alpha, beta, ply + 1, color, history, table, evaluate
             )
             board.pop()
             if score < best:
@@ -352,8 +376,18 @@ def _search_position(
     return best
 
 
-def best_evaluated_moves(board: chess.Board, depth: int) -> list[chess.Move]:
-    """Moves with the best full evaluation after ``depth`` opponent replies."""
+def best_evaluated_moves(
+    board: chess.Board,
+    depth: int,
+    evaluate: Callable[[chess.Board, chess.Color], float] = static_score,
+    root_bonus: Callable[[chess.Board, chess.Move], float] | None = None,
+) -> list[chess.Move]:
+    """Moves with the best full evaluation after ``depth`` opponent replies.
+
+    ``evaluate`` scores leaf positions for the side to move at the root;
+    ``root_bonus`` adds a per-move adjustment that a position alone can't
+    express, such as moving the same piece twice in the opening.
+    """
     color = board.turn
     history = _game_history(board)
     table: TranspositionTable = {}
@@ -361,10 +395,12 @@ def best_evaluated_moves(board: chess.Board, depth: int) -> list[chess.Move]:
     best_moves: list[chess.Move] = []
 
     for move, _, _ in _scored_moves(board, checks_first=True):
+        bonus = root_bonus(board, move) if root_bonus else 0
         board.push(move)
+        # Shift the window by the bonus so ties against best_score stay exact.
         score = _search_position(
-            board, depth, False, best_score, math.inf, 1, color, history, table
-        )
+            board, depth, False, best_score - bonus, math.inf, 1, color, history, table, evaluate
+        ) + bonus
         board.pop()
 
         if score > best_score:
