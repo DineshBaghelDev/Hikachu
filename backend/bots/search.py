@@ -424,6 +424,48 @@ DELTA_MARGIN = 200  # Quiescence: skip captures that can't get within two pawns 
 LATE_PAWN_SQUARES = {chess.WHITE: chess.BB_RANK_6 | chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_3 | chess.BB_RANK_2}
 
 
+SEE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 100}
+CONTEMPT_MARGIN = 100  # Root score (centipawns) that counts as ahead or behind.
+
+
+def see(board: chess.Board, move: chess.Move) -> int:
+    """Static exchange evaluation: pawns won by ``move`` if both sides keep
+    recapturing on its square with their cheapest piece, each free to stop
+    when going on would lose. Pieces behind the capturers (x-rays) join in;
+    pins are ignored."""
+    to_square = move.to_square
+    occupied = board.occupied & ~chess.BB_SQUARES[move.from_square]
+    if board.is_en_passant(move):
+        captured = chess.PAWN
+        occupied &= ~chess.BB_SQUARES[to_square + (-8 if board.turn == chess.WHITE else 8)]
+    else:
+        captured = board.piece_type_at(to_square)
+    gains = [SEE_VALUES[captured] if captured else 0]
+    on_square = board.piece_type_at(move.from_square)
+    if move.promotion:
+        gains[0] += SEE_VALUES[move.promotion] - SEE_VALUES[chess.PAWN]
+        on_square = move.promotion
+    color = not board.turn
+    while True:
+        attackers = board.attackers_mask(color, to_square, occupied) & occupied
+        if not attackers:
+            break
+        for piece_type in (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN, chess.KING):
+            candidates = attackers & board.pieces_mask(piece_type, color)
+            if candidates:
+                break
+        square = chess.lsb(candidates)
+        remaining = occupied & ~chess.BB_SQUARES[square]
+        if piece_type == chess.KING and board.attackers_mask(not color, to_square, remaining) & remaining:
+            break  # The king can't take into a defended square.
+        gains.append(SEE_VALUES[on_square] - gains[-1])
+        occupied, on_square, color = remaining, piece_type, not color
+    # Each side takes only when it pays: fold the sequence back to the start.
+    for index in range(len(gains) - 1, 0, -1):
+        gains[index - 1] = -max(-gains[index - 1], gains[index])
+    return gains[0]
+
+
 def late_pawn_push(board: chess.Board, move: chess.Move) -> bool:
     """A pawn stepping to its 6th or 7th rank, close enough to queen that
     the search should look one move further."""
@@ -468,9 +510,13 @@ class _TimedSearch:
         evaluate: Callable[[chess.Board, chess.Color], int],
         deadline: float,
         extend_pawn_pushes: bool = False,
+        see_pruning: bool = False,
+        draw_score: int = 0,
     ) -> None:
         self.board = board
         self.extend_pawn_pushes = extend_pawn_pushes
+        self.see_pruning = see_pruning
+        self.draw_score = draw_score  # A draw's value for the side moving at the root.
         self.evaluate = evaluate
         self.deadline = deadline
         self.root_color = board.turn
@@ -484,12 +530,15 @@ class _TimedSearch:
         if self.enforce_deadline and self.nodes & 63 == 0 and time.perf_counter() > self.deadline:
             raise _SearchTimeout
 
+    def _draw(self) -> int:
+        return self.draw_score if self.board.turn == self.root_color else -self.draw_score
+
     def negamax(self, depth: int, alpha: int, beta: int, ply: int, extensions: int) -> int:
         board = self.board
         self._tick()
         position = board._transposition_key()
         if position in self.history or board.is_insufficient_material() or board.halfmove_clock >= 100:
-            return 0
+            return self._draw()
         if depth <= 0:
             return self.quiesce(alpha, beta, ply, 0)
 
@@ -510,7 +559,7 @@ class _TimedSearch:
         in_check = board.is_check()
         moves = _scored_moves(board, checks_first=board.turn == self.root_color, first=hash_move)
         if not moves:
-            return -(MATE_SCORE - ply) if in_check else 0
+            return -(MATE_SCORE - ply) if in_check else self._draw()
 
         alpha_start = alpha
         best, best_move = -MATE_SCORE - 1, None
@@ -569,7 +618,11 @@ class _TimedSearch:
                 move for move in board.generate_legal_captures()
                 # Delta pruning: even winning this piece can't catch up with alpha.
                 if move.promotion
-                or stand_pat + MATERIAL_WEIGHT * capture_value(board, move) + DELTA_MARGIN > alpha
+                or (
+                    stand_pat + MATERIAL_WEIGHT * capture_value(board, move) + DELTA_MARGIN > alpha
+                    # Captures that lose material in the exchange aren't worth a look.
+                    and not (self.see_pruning and see(board, move) < 0)
+                )
             ]
             moves += [move for move in board.generate_legal_moves(to_mask=~board.occupied) if move.promotion]
             if qply == 0:
@@ -606,11 +659,17 @@ def timed_search(
     root_bonus: Callable[[chess.Board, chess.Move], int] | None = None,
     max_depth: int = 30,
     extend_pawn_pushes: bool = False,
+    see_pruning: bool = False,
+    contempt: int = 0,
 ) -> list[chess.Move]:
     """Best moves from the deepest iteration finished within ``time_limit``.
 
     Checks extend the search by a ply (up to MAX_CHECK_EXTENSIONS per line);
     with ``extend_pawn_pushes`` so do pawn pushes to the 6th and 7th rank.
+    ``see_pruning`` skips captures that lose material in quiescence.
+    ``contempt``: when the root side is ahead by CONTEMPT_MARGIN, a draw
+    counts as that much below zero for it (it avoids repetitions); when
+    behind, that much above (it welcomes them).
     Depth 1 always completes. Ties at the root are kept: each root move is
     searched with a window just below the best score, so equal scores are exact.
     """
@@ -618,7 +677,13 @@ def timed_search(
     if len(legal) <= 1:
         return legal
 
-    search = _TimedSearch(board, evaluate, time.perf_counter() + time_limit, extend_pawn_pushes)
+    draw_score = 0
+    if contempt:
+        standing = evaluate(board, board.turn)
+        draw_score = -contempt if standing > CONTEMPT_MARGIN else contempt if standing < -CONTEMPT_MARGIN else 0
+    search = _TimedSearch(
+        board, evaluate, time.perf_counter() + time_limit, extend_pawn_pushes, see_pruning, draw_score
+    )
     last_search_info.clear()
     gives_check = _check_detector(board)
     order = [move for move, _, _ in _scored_moves(board, checks_first=True)]
