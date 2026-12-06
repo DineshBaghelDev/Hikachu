@@ -34,12 +34,12 @@ class MoveRequest(BaseModel):
     promotion: Literal["q", "r", "b", "n"] | None = None
 
 
-BotName = Literal["random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch"]
+BotName = Literal["random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch", "granny_know_it_all"]
 
 
 class GameCreateRequest(BaseModel):
-    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch"]
-    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch", "granny_know_it_all"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch", "granny_know_it_all"]
     fen: str = chess.STARTING_FEN
 
 
@@ -100,8 +100,8 @@ class PositionResponse(BaseModel):
 
 class GameResponse(BaseModel):
     id: str
-    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch"]
-    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch", "granny_know_it_all"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham", "sir_castlot", "auntie_horizon", "uncle_opposition", "cousin_hunch", "granny_know_it_all"]
     created_at: str
     pgn: str
     starting_fen: str
@@ -145,8 +145,8 @@ def _initialize_database() -> None:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS games (
                 id TEXT PRIMARY KEY,
-                white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch')),
-                black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch')),
+                white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch', 'granny_know_it_all')),
+                black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch', 'granny_know_it_all')),
                 created_at TEXT NOT NULL,
                 pgn TEXT NOT NULL
             )"""
@@ -154,15 +154,15 @@ def _initialize_database() -> None:
         schema = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'games'"
         ).fetchone()
-        if schema and "'cousin_hunch'" not in schema[0]:
+        if schema and "'granny_know_it_all'" not in schema[0]:
             # Keep tournament_games pointing at "games", not the renamed copy.
             connection.execute("PRAGMA legacy_alter_table = ON")
             connection.execute("ALTER TABLE games RENAME TO games_legacy")
             connection.execute(
                 """CREATE TABLE games (
                     id TEXT PRIMARY KEY,
-                    white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch')),
-                    black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch')),
+                    white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch', 'granny_know_it_all')),
+                    black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham', 'sir_castlot', 'auntie_horizon', 'uncle_opposition', 'cousin_hunch', 'granny_know_it_all')),
                     created_at TEXT NOT NULL,
                     pgn TEXT NOT NULL
                 )"""

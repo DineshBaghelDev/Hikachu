@@ -6,6 +6,7 @@ from .gotham import choose_grandpa_move as choose_grandpa_gotham_move
 from .gotham import choose_move as choose_gotham_move
 from .auntie_horizon import choose_move as choose_auntie_horizon_move
 from .cousin_hunch import choose_move as choose_cousin_hunch_move
+from .granny_know_it_all import choose_move as choose_granny_know_it_all_move
 from .greedy_dumbo import choose_move as choose_greedy_dumbo_move
 from .jumbo import choose_move as choose_jumbo_move
 from .random import choose_move as choose_random_move
@@ -24,6 +25,7 @@ BOT_CHOOSERS = {
     "auntie_horizon": choose_auntie_horizon_move,
     "uncle_opposition": choose_uncle_opposition_move,
     "cousin_hunch": choose_cousin_hunch_move,
+    "granny_know_it_all": choose_granny_know_it_all_move,
 }
 
 

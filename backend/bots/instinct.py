@@ -63,9 +63,17 @@ SPACE = 2  # Per safe square behind your pawns in the centre, scaled by your pie
 OUTSIDE_PASSER = 15  # Endgame: a passed pawn far from the enemy king pulls it away.
 
 
-def pawn_structure(board: chess.Board, color: chess.Color, passed: tuple) -> tuple[int, int]:
-    own = board.pieces_mask(chess.PAWN, color)
-    enemy = board.pieces_mask(chess.PAWN, not color)
+_shape_cache: dict[tuple[int, int, bool], tuple[int, int]] = {}
+
+
+def _pawn_shape(own: chess.Bitboard, enemy: chess.Bitboard, color: chess.Color, passed: tuple) -> tuple[int, int]:
+    """The parts that depend only on where the pawns stand, cached."""
+    key = (own, enemy, color)
+    cached = _shape_cache.get(key)
+    if cached is not None:
+        return cached
+    if len(_shape_cache) > 100_000:
+        _shape_cache.clear()
     own_attacks = pawn_attacks(own, color)
     enemy_attacks = pawn_attacks(enemy, not color)
     middlegame = endgame = 0
@@ -100,9 +108,17 @@ def pawn_structure(board: chess.Board, color: chess.Color, passed: tuple) -> tup
     for square in chess.scan_forward(camp & CENTRAL_FILES):
         if not own & SUPPORT_SPAN[color][square] & ~chess.BB_RANKS[chess.square_rank(square)] and not own & _diag_behind(square, color):
             middlegame -= HOLE
+    _shape_cache[key] = (middlegame, endgame)
+    return middlegame, endgame
+
+
+def pawn_structure(board: chess.Board, color: chess.Color, passed: tuple) -> tuple[int, int]:
+    own = board.pieces_mask(chess.PAWN, color)
+    enemy = board.pieces_mask(chess.PAWN, not color)
+    middlegame, endgame = _pawn_shape(own, enemy, color, passed)
 
     # Space: safe central squares behind your pawns, worth more with more pieces to use them.
-    safe = _own_half(color) & CENTRAL_FILES & _behind(own, color) & ~own & ~enemy_attacks
+    safe = _own_half(color) & CENTRAL_FILES & _behind(own, color) & ~own & ~pawn_attacks(enemy, not color)
     pieces = chess.popcount(board.occupied_co[color] & ~board.pawns & ~board.kings)
     middlegame += SPACE * chess.popcount(safe) * min(pieces, 6) // 3
 
