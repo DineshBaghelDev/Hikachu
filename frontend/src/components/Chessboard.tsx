@@ -19,7 +19,7 @@ const illegalMove = "That move is illegal."
 const promotionPieces = ["q", "r", "b", "n"] as const
 
 type PromotionPiece = (typeof promotionPieces)[number]
-type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo" | "gotham" | "grandpa_gotham" | "sir_castlot" | "auntie_horizon" | "uncle_opposition" | "cousin_hunch" | "granny_know_it_all" | "sister_sixth_sense" | "great_granny_grindstone" | "nephew_nitro" | "brother_switcheroo"
+type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo" | "gotham" | "grandpa_gotham" | "sir_castlot" | "auntie_horizon" | "uncle_opposition" | "cousin_hunch" | "granny_know_it_all" | "sister_sixth_sense" | "great_granny_grindstone" | "nephew_nitro" | "brother_switcheroo" | "baby_brainwave"
 type Move = { source: string; destination: string }
 type Position = {
   fen: string

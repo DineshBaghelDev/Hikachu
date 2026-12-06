@@ -2,3 +2,5 @@
 __pycache__/
 /hikachu.sqlite3
 /hikachu.sqlite3-*
+/engines/
+/nn_data/
