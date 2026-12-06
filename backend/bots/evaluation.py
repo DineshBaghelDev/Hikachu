@@ -43,11 +43,24 @@ def is_endgame(board: chess.Board) -> bool:
     return material <= ENDGAME_MATERIAL
 
 
+_pawn_structure_cache: dict[int, int] = {}
+
+
 def _pawn_structure(pawns: chess.SquareSet) -> int:
+    """Doubled pawns and pawn islands. Pawns rarely move during a search, so
+    each arrangement's score is computed once and remembered."""
+    mask = int(pawns)
+    cached = _pawn_structure_cache.get(mask)
+    if cached is not None:
+        return cached
+    if len(_pawn_structure_cache) > 200_000:
+        _pawn_structure_cache.clear()
     files = {chess.square_file(square) for square in pawns}
     doubled = len(pawns) - len(files)
     islands = sum(1 for file in files if file - 1 not in files)
-    return -15 * doubled - 15 * islands
+    score = -15 * doubled - 15 * islands
+    _pawn_structure_cache[mask] = score
+    return score
 
 
 # Indexed by rank counted from the pawn's own side: 5th rank +10, 6th +30, 7th +60.

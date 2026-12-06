@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import math
 import random
+import time
 from collections.abc import Callable
 
 import chess
 
-from .evaluation import PIECE_VALUES, is_endgame, move_order_bonus, static_score
+from .evaluation import MATERIAL_WEIGHT, PIECE_VALUES, is_endgame, move_order_bonus, static_score
 
 EXACT, LOWER, UPPER = 0, 1, 2
 
@@ -408,4 +409,227 @@ def best_evaluated_moves(
             best_moves = [move]
         elif score == best_score:
             best_moves.append(move)
+    return best_moves
+
+
+# --- Timed search: iterative deepening, quiescence, check extensions, LMR ---
+
+MAX_CHECK_EXTENSIONS = 4  # Extra plies a line may gain from checks.
+MAX_QUIESCENCE_PLIES = 8
+LMR_FULL_MOVES = 3  # Moves searched at full depth before reductions start.
+LMR_MIN_DEPTH = 3
+MATE_THRESHOLD = MATE_SCORE - 1000
+DELTA_MARGIN = 200  # Quiescence: skip captures that can't get within two pawns of alpha.
+
+
+class _SearchTimeout(Exception):
+    pass
+
+
+# Depth reached and nodes searched by the last timed_search, for inspection.
+last_search_info: dict[str, int] = {}
+
+
+def _to_table(score: int, ply: int) -> int:
+    """Store mate scores relative to the node so they stay valid at any ply."""
+    if score > MATE_THRESHOLD:
+        return score + ply
+    if score < -MATE_THRESHOLD:
+        return score - ply
+    return score
+
+
+def _from_table(score: int, ply: int) -> int:
+    if score > MATE_THRESHOLD:
+        return score - ply
+    if score < -MATE_THRESHOLD:
+        return score + ply
+    return score
+
+
+class _TimedSearch:
+    """Negamax alpha-beta; ``evaluate(board, color)`` must return integers
+    that mirror exactly between the two colours."""
+
+    def __init__(
+        self,
+        board: chess.Board,
+        evaluate: Callable[[chess.Board, chess.Color], int],
+        deadline: float,
+    ) -> None:
+        self.board = board
+        self.evaluate = evaluate
+        self.deadline = deadline
+        self.root_color = board.turn
+        self.history = _game_history(board)
+        self.table: TranspositionTable = {}
+        self.nodes = 0
+        self.enforce_deadline = False
+
+    def _tick(self) -> None:
+        self.nodes += 1
+        if self.enforce_deadline and self.nodes & 63 == 0 and time.perf_counter() > self.deadline:
+            raise _SearchTimeout
+
+    def negamax(self, depth: int, alpha: int, beta: int, ply: int, extensions: int) -> int:
+        board = self.board
+        self._tick()
+        position = board._transposition_key()
+        if position in self.history or board.is_insufficient_material() or board.halfmove_clock >= 100:
+            return 0
+        if depth <= 0:
+            return self.quiesce(alpha, beta, ply, 0)
+
+        fifty = board.halfmove_clock if board.halfmove_clock + depth + MAX_QUIESCENCE_PLIES >= 100 else -1
+        key = (position, depth, fifty)
+        hash_move = None
+        entry = self.table.get(key)
+        if entry is not None:
+            bound, stored, hash_move = entry
+            score = _from_table(stored, ply)
+            if (
+                bound == EXACT
+                or (bound == LOWER and score >= beta)
+                or (bound == UPPER and score <= alpha)
+            ):
+                return score
+
+        in_check = board.is_check()
+        moves = _scored_moves(board, checks_first=board.turn == self.root_color, first=hash_move)
+        if not moves:
+            return -(MATE_SCORE - ply) if in_check else 0
+
+        alpha_start = alpha
+        best, best_move = -MATE_SCORE - 1, None
+        for index, (move, capture, gives_check) in enumerate(moves):
+            extend = 1 if gives_check and extensions < MAX_CHECK_EXTENSIONS else 0
+            child_depth = depth - 1 + extend
+            reduce = int(
+                depth >= LMR_MIN_DEPTH
+                and index >= LMR_FULL_MOVES
+                and not (capture or gives_check or move.promotion or in_check)
+            )
+            board.push(move)
+            try:
+                if index == 0:
+                    score = -self.negamax(child_depth, -beta, -alpha, ply + 1, extensions + extend)
+                else:
+                    # Null window first; search again fully only if it might be better.
+                    score = -self.negamax(child_depth - reduce, -alpha - 1, -alpha, ply + 1, extensions + extend)
+                    if score > alpha and (reduce or score < beta):
+                        score = -self.negamax(child_depth, -beta, -alpha, ply + 1, extensions + extend)
+            finally:
+                board.pop()
+            if score > best:
+                best, best_move = score, move
+            if score > alpha:
+                alpha = score
+            if alpha >= beta:
+                break
+
+        bound = UPPER if best <= alpha_start else LOWER if best >= beta else EXACT
+        self.table[key] = (bound, _to_table(best, ply), best_move)
+        return best
+
+    def quiesce(self, alpha: int, beta: int, ply: int, qply: int) -> int:
+        """Keep searching captures and promotions (and checks on the first
+        ply) until the position is quiet, so a leaf is never scored halfway
+        through an exchange."""
+        board = self.board
+        self._tick()
+        in_check = board.is_check()
+        if in_check:
+            moves = list(board.legal_moves)
+            if not moves:
+                return -(MATE_SCORE - ply)
+            best = -MATE_SCORE - 1
+            if qply >= MAX_QUIESCENCE_PLIES:
+                return self.evaluate(board, board.turn)
+        else:
+            stand_pat = self.evaluate(board, board.turn)
+            if stand_pat >= beta or qply >= MAX_QUIESCENCE_PLIES:
+                return stand_pat
+            best = stand_pat
+            alpha = max(alpha, stand_pat)
+            moves = [
+                move for move in board.generate_legal_captures()
+                # Delta pruning: even winning this piece can't catch up with alpha.
+                if move.promotion
+                or stand_pat + MATERIAL_WEIGHT * capture_value(board, move) + DELTA_MARGIN > alpha
+            ]
+            moves += [move for move in board.generate_legal_moves(to_mask=~board.occupied) if move.promotion]
+            if qply == 0:
+                gives_check = _check_detector(board)
+                moves += [
+                    move for move in board.generate_legal_moves(to_mask=~board.occupied)
+                    if not move.promotion and not board.is_en_passant(move) and gives_check(move)
+                ]
+
+        # Most valuable victim first, then least valuable attacker.
+        moves.sort(
+            key=lambda move: (capture_value(board, move), -PIECE_VALUES.get(board.piece_type_at(move.from_square), 0)),
+            reverse=True,
+        )
+        for move in moves:
+            board.push(move)
+            try:
+                score = -self.quiesce(-beta, -alpha, ply + 1, qply + 1)
+            finally:
+                board.pop()
+            if score > best:
+                best = score
+            if score > alpha:
+                alpha = score
+            if alpha >= beta:
+                break
+        return best
+
+
+def timed_search(
+    board: chess.Board,
+    evaluate: Callable[[chess.Board, chess.Color], int],
+    time_limit: float,
+    root_bonus: Callable[[chess.Board, chess.Move], int] | None = None,
+    max_depth: int = 30,
+) -> list[chess.Move]:
+    """Best moves from the deepest iteration finished within ``time_limit``.
+
+    Depth 1 always completes. Ties at the root are kept: each root move is
+    searched with a window just below the best score, so equal scores are exact.
+    """
+    legal = list(board.legal_moves)
+    if len(legal) <= 1:
+        return legal
+
+    search = _TimedSearch(board, evaluate, time.perf_counter() + time_limit)
+    last_search_info.clear()
+    gives_check = _check_detector(board)
+    order = [move for move, _, _ in _scored_moves(board, checks_first=True)]
+    bonuses = {move: root_bonus(board, move) if root_bonus else 0 for move in order}
+    best_moves = order[:1]
+
+    for depth in range(1, max_depth + 1):
+        search.enforce_deadline = depth > 1
+        scores: dict[chess.Move, int] = {}
+        best = -MATE_SCORE - 1
+        try:
+            for move in order:
+                bonus = bonuses[move]
+                extend = 1 if MAX_CHECK_EXTENSIONS and gives_check(move) else 0
+                board.push(move)
+                try:
+                    score = -search.negamax(depth - 1 + extend, -MATE_SCORE - 1, -(best - bonus - 1), 1, extend) + bonus
+                finally:
+                    board.pop()
+                scores[move] = score
+                best = max(best, score)
+        except _SearchTimeout:
+            break
+
+        best_moves = [move for move in order if scores[move] == best]
+        last_search_info.update(depth=depth, nodes=search.nodes, score=best)
+        # Next iteration: try the best moves first.
+        order.sort(key=lambda move: scores[move], reverse=True)
+        if abs(best) > MATE_THRESHOLD:
+            break  # A forced mate either way; deeper search won't change it.
     return best_moves

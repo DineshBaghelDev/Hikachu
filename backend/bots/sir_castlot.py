@@ -4,6 +4,7 @@ castles, guards its king and fights for squares."""
 from __future__ import annotations
 
 import random
+from dataclasses import dataclass
 
 import chess
 
@@ -38,6 +39,21 @@ KING_STUCK_IN_CENTER = 30  # On the back rank but no castling rights left.
 SHIELD_PAWN_NEAR, SHIELD_PAWN_FAR = 12, 6
 HALF_OPEN_FILE_NEAR_KING, OPEN_FILE_NEAR_KING = 20, 10
 KING_ZONE_ATTACK = 12  # Per attacked square around the king.
+
+
+@dataclass(frozen=True)
+class KingSafetyWeights:
+    castled: int = CASTLED
+    off_back_rank: int = KING_OFF_BACK_RANK
+    stuck_in_center: int = KING_STUCK_IN_CENTER
+    shield_near: int = SHIELD_PAWN_NEAR
+    shield_far: int = SHIELD_PAWN_FAR
+    half_open_file: int = HALF_OPEN_FILE_NEAR_KING
+    open_file: int = OPEN_FILE_NEAR_KING
+    zone_attack: int = KING_ZONE_ATTACK
+
+
+KING_SAFETY = KingSafetyWeights()
 
 
 def _home_squares(piece_type: chess.PieceType, color: chess.Color) -> chess.Bitboard:
@@ -113,7 +129,12 @@ def _development(board: chess.Board, color: chess.Color) -> int:
     return score
 
 
-def _king_safety(board: chess.Board, color: chess.Color, enemy_attacks: chess.Bitboard) -> int:
+def _king_safety(
+    board: chess.Board,
+    color: chess.Color,
+    enemy_attacks: chess.Bitboard,
+    weights: KingSafetyWeights = KING_SAFETY,
+) -> int:
     king = board.king(color)
     if king is None:
         return 0
@@ -123,26 +144,26 @@ def _king_safety(board: chess.Board, color: chess.Color, enemy_attacks: chess.Bi
     score = 0
 
     if rank != back_rank:
-        score -= KING_OFF_BACK_RANK
+        score -= weights.off_back_rank
     elif file in (0, 1, 2, 6, 7):
-        score += CASTLED
+        score += weights.castled
     elif not board.has_castling_rights(color):
-        score -= KING_STUCK_IN_CENTER
+        score -= weights.stuck_in_center
 
     own_pawns = board.pieces_mask(chess.PAWN, color)
     for shield_file in range(max(0, file - 1), min(7, file + 1) + 1):
         file_mask = chess.BB_FILES[shield_file]
-        for distance, bonus in ((1, SHIELD_PAWN_NEAR), (2, SHIELD_PAWN_FAR)):
+        for distance, bonus in ((1, weights.shield_near), (2, weights.shield_far)):
             shield_rank = rank + forward * distance
             if 0 <= shield_rank <= 7 and own_pawns & chess.BB_SQUARES[chess.square(shield_file, shield_rank)]:
                 score += bonus
         if not own_pawns & file_mask:
-            score -= HALF_OPEN_FILE_NEAR_KING
+            score -= weights.half_open_file
             if not board.pawns & file_mask:
-                score -= OPEN_FILE_NEAR_KING
+                score -= weights.open_file
 
     zone = chess.BB_KING_ATTACKS[king] | chess.BB_SQUARES[king]
-    score -= KING_ZONE_ATTACK * chess.popcount(zone & enemy_attacks)
+    score -= weights.zone_attack * chess.popcount(zone & enemy_attacks)
     return score
 
 
