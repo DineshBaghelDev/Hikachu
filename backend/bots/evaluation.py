@@ -93,16 +93,27 @@ def _king_escape_squares(board: chess.Board, king: chess.Square, hunter: chess.C
 
 
 def _endgame_kings(board: chess.Board, color: chess.Color) -> int:
+    """Endgame king play, mirrored so both sides see the same position.
+
+    Both kings belong in the centre. When one side is ahead in material it
+    also drives the other king to the edge (Manhattan distance: corner beats
+    edge), walks its own king closer and takes away the other king's squares;
+    that plan counts for the side ahead and against the side behind.
+    """
     own_king, their_king = board.king(color), board.king(not color)
     if own_king is None or their_king is None:
         return 0
-    # Manhattan distances give a smooth gradient: edge beats centre, corner beats edge.
-    return (
-        -5 * center_distance(own_king)
-        + 10 * manhattan_center_distance(their_king)
-        - 4 * chess.square_manhattan_distance(own_king, their_king)
-        - 3 * _king_escape_squares(board, their_king, color)
-    )
+    score = 5 * (center_distance(their_king) - center_distance(own_king))
+    advantage = material_balance(board, color)
+    if advantage:
+        loser, loser_color = (their_king, not color) if advantage > 0 else (own_king, color)
+        mop_up = (
+            10 * manhattan_center_distance(loser)
+            - 4 * chess.square_manhattan_distance(own_king, their_king)
+            - 3 * _king_escape_squares(board, loser, not loser_color)
+        )
+        score += mop_up if advantage > 0 else -mop_up
+    return score
 
 
 def _king_at_home(board: chess.Board, color: chess.Color) -> int:
