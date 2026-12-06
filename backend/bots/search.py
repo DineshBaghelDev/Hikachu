@@ -14,6 +14,26 @@ EXACT, LOWER, UPPER = 0, 1, 2
 # key -> (bound type, score, best move)
 TranspositionTable = dict[tuple, tuple[int, float, chess.Move | None]]
 
+# Evaluations are pure functions of the position, so their results are kept
+# (per evaluation function) and reused across iterations and moves.
+EVAL_CACHE_LIMIT = 200_000
+_eval_caches: dict[Callable, dict] = {}
+
+
+def cached(evaluate: Callable[[chess.Board, chess.Color], float]) -> Callable[[chess.Board, chess.Color], float]:
+    cache = _eval_caches.setdefault(evaluate, {})
+
+    def scored(board: chess.Board, color: chess.Color) -> float:
+        key = (board._transposition_key(), color)
+        value = cache.get(key)
+        if value is None:
+            if len(cache) >= EVAL_CACHE_LIMIT:
+                cache.clear()
+            value = cache[key] = evaluate(board, color)
+        return value
+
+    return scored
+
 
 def captured_piece(board: chess.Board, move: chess.Move) -> chess.Piece | None:
     if board.is_en_passant(move):
@@ -390,6 +410,7 @@ def best_evaluated_moves(
     express, such as moving the same piece twice in the opening.
     """
     color = board.turn
+    evaluate = cached(evaluate)
     history = _game_history(board)
     table: TranspositionTable = {}
     best_score = -math.inf
@@ -424,6 +445,7 @@ DELTA_MARGIN = 200  # Quiescence: skip captures that can't get within two pawns 
 LATE_PAWN_SQUARES = {chess.WHITE: chess.BB_RANK_6 | chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_3 | chess.BB_RANK_2}
 
 
+PROMOTING_RANK = {chess.WHITE: chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_2}
 SEE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 100}
 CONTEMPT_MARGIN = 100  # Root score (centipawns) that counts as ahead or behind.
 
@@ -517,7 +539,7 @@ class _TimedSearch:
         self.extend_pawn_pushes = extend_pawn_pushes
         self.see_pruning = see_pruning
         self.draw_score = draw_score  # A draw's value for the side moving at the root.
-        self.evaluate = evaluate
+        self.evaluate = cached(evaluate)
         self.deadline = deadline
         self.root_color = board.turn
         self.history = _game_history(board)
@@ -626,7 +648,11 @@ class _TimedSearch:
                     and not (self.see_pruning and see(board, move) < 0)
                 )
             ]
-            moves += [move for move in board.generate_legal_moves(to_mask=~board.occupied) if move.promotion]
+            # Promotions need a pawn on the 7th: only those pawns are generated.
+            moves += list(board.generate_legal_moves(
+                from_mask=board.pawns & board.occupied_co[board.turn] & PROMOTING_RANK[board.turn],
+                to_mask=~board.occupied,
+            ))
             if qply == 0:
                 gives_check = _check_detector(board)
                 moves += [

@@ -22,10 +22,17 @@ for _square in chess.SQUARES:
         LONG_DIAGONALS |= chess.BB_SQUARES[_square]
 
 
-def center_distance(square: chess.Square) -> int:
-    """0 on d4/e4/d5/e5, 3 on the edge."""
+def _center_distance(square: chess.Square) -> int:
     file, rank = chess.square_file(square), chess.square_rank(square)
     return max(abs(2 * file - 7), abs(2 * rank - 7)) // 2
+
+
+CENTER_DISTANCE = [_center_distance(square) for square in chess.SQUARES]
+
+
+def center_distance(square: chess.Square) -> int:
+    """0 on d4/e4/d5/e5, 3 on the edge."""
+    return CENTER_DISTANCE[square]
 
 
 def manhattan_center_distance(square: chess.Square) -> int:
@@ -67,9 +74,14 @@ def _pawn_structure(pawns: chess.SquareSet) -> int:
 PAWN_ADVANCE_BONUS = (0, 0, 0, 0, 10, 30, 60, 0)
 
 
+_PAWN_ADVANCE = {
+    color: [PAWN_ADVANCE_BONUS[(s >> 3) if color == chess.WHITE else 7 - (s >> 3)] for s in chess.SQUARES]
+    for color in chess.COLORS
+}
+
+
 def pawn_advance_bonus(square: chess.Square, color: chess.Color) -> int:
-    rank = chess.square_rank(square)
-    return PAWN_ADVANCE_BONUS[rank if color == chess.WHITE else 7 - rank]
+    return _PAWN_ADVANCE[color][square]
 
 
 def _piece_placement(board: chess.Board, color: chess.Color) -> int:
