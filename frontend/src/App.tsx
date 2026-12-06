@@ -6,8 +6,8 @@ import { BoardEditor, initialFen } from "@/components/BoardEditor"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/toast"
 
-type Player = "human" | "bot" | "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo"
-type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo"
+type Player = "human" | "bot" | "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo" | "gotham" | "grandpa_gotham"
+type BotName = "random" | "greedy_dumbo" | "smart_greedy_dumbo" | "jumbo" | "gotham" | "grandpa_gotham"
 type PositionSummary = {
   game_over: boolean
   result: string
@@ -329,7 +329,7 @@ function filterGames(games: Game[], filters: { search: string; status: GameStatu
       : new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
 }
 
-const BOT_NAMES: BotName[] = ["random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
+const BOT_NAMES: BotName[] = ["random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham"]
 
 type BotRecord = { bot: BotName; games: number; wins: number; draws: number; losses: number; whiteScore: number | null; blackScore: number | null; averageMoves: number }
 
@@ -396,11 +396,13 @@ function playerName(player: Player, human: string) {
   if (player === "random") return "Random"
   if (player === "greedy_dumbo") return "Greedy Dumbo"
   if (player === "smart_greedy_dumbo") return "Smart Greedy Dumbo"
-  return player === "jumbo" ? "Jumbo" : "Bot"
+  if (player === "jumbo") return "Jumbo"
+  if (player === "gotham") return "Gotham"
+  return player === "grandpa_gotham" ? "Grandpa Gotham" : "Bot"
 }
 
 function botName(player: Player): BotName | undefined {
-  return player === "random" || player === "greedy_dumbo" || player === "smart_greedy_dumbo" || player === "jumbo"
+  return player === "random" || player === "greedy_dumbo" || player === "smart_greedy_dumbo" || player === "jumbo" || player === "gotham" || player === "grandpa_gotham"
     ? player
     : undefined
 }
@@ -435,7 +437,7 @@ function CapturedPieces({ pieces, advantage, owner }: { pieces: string[]; advant
 }
 
 function PlayerSelect({ label, value, onChange }: { label: string; value: Player; onChange: (player: Player) => void }) {
-  return <label className="block"><span className="mb-2 block text-sm text-[#b8bbb3]">{label}</span><select value={value} onChange={(event) => onChange(event.target.value as Player)} className="h-10 w-full rounded-lg border border-white/10 bg-[#121311] px-3 text-sm text-[#e9e9e6] outline-none focus:border-[#a7c87b]/60"><option value="human">Human</option><option value="random">Random</option><option value="greedy_dumbo">Greedy Dumbo</option><option value="smart_greedy_dumbo">Smart Greedy Dumbo</option><option value="jumbo">Jumbo</option></select></label>
+  return <label className="block"><span className="mb-2 block text-sm text-[#b8bbb3]">{label}</span><select value={value} onChange={(event) => onChange(event.target.value as Player)} className="h-10 w-full rounded-lg border border-white/10 bg-[#121311] px-3 text-sm text-[#e9e9e6] outline-none focus:border-[#a7c87b]/60"><option value="human">Human</option><option value="random">Random</option><option value="greedy_dumbo">Greedy Dumbo</option><option value="smart_greedy_dumbo">Smart Greedy Dumbo</option><option value="jumbo">Jumbo</option><option value="gotham">Gotham</option><option value="grandpa_gotham">Grandpa Gotham</option></select></label>
 }
 
 export { App }

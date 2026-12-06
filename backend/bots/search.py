@@ -5,13 +5,12 @@ import random
 
 import chess
 
-PIECE_VALUES = {
-    chess.PAWN: 1,
-    chess.KNIGHT: 3,
-    chess.BISHOP: 3,
-    chess.ROOK: 5,
-    chess.QUEEN: 9,
-}
+from .evaluation import PIECE_VALUES, is_endgame, move_order_bonus
+
+EXACT, LOWER, UPPER = 0, 1, 2
+
+# key -> (bound type, score, best move)
+TranspositionTable = dict[tuple, tuple[int, float, chess.Move | None]]
 
 
 def captured_piece(board: chess.Board, move: chess.Move) -> chess.Piece | None:
@@ -25,14 +24,104 @@ def capture_value(board: chess.Board, move: chess.Move) -> int:
     return PIECE_VALUES.get(piece.piece_type, 0) if piece else 0
 
 
+def _discovered_check_blockers(board: chess.Board, king: int) -> int:
+    """Mover's pieces that are the only thing between one of its sliders and ``king``."""
+    mover = board.occupied_co[board.turn]
+    rooks = (board.rooks | board.queens) & mover
+    bishops = (board.bishops | board.queens) & mover
+    snipers = (
+        (chess.BB_RANK_ATTACKS[king][0] | chess.BB_FILE_ATTACKS[king][0]) & rooks
+    ) | (chess.BB_DIAG_ATTACKS[king][0] & bishops)
+
+    blockers = 0
+    for sniper in chess.scan_reversed(snipers):
+        between = chess.between(king, sniper) & board.occupied
+        if between and between & mover and chess.popcount(between) == 1:
+            blockers |= between
+    return blockers
+
+
+def _check_detector(board: chess.Board):
+    """Build a bitboard ``gives_check`` for this position, avoiding push/pop."""
+    king = board.king(not board.turn)
+    if king is None:
+        return lambda move: False
+
+    king_mask = chess.BB_SQUARES[king]
+    pawn_checks = chess.BB_PAWN_ATTACKS[not board.turn][king]
+    blockers = _discovered_check_blockers(board, king)
+    occupied = board.occupied
+
+    def gives_check(move: chess.Move) -> bool:
+        if move.promotion or board.is_castling(move) or board.is_en_passant(move):
+            return board.gives_check(move)
+
+        from_square, to_square = move.from_square, move.to_square
+        from_mask = chess.BB_SQUARES[from_square]
+        if blockers & from_mask and not chess.ray(king, from_square) & chess.BB_SQUARES[to_square]:
+            return True
+
+        piece = board.piece_type_at(from_square)
+        if piece == chess.PAWN:
+            return bool(pawn_checks & chess.BB_SQUARES[to_square])
+        if piece == chess.KNIGHT:
+            return bool(chess.BB_KNIGHT_ATTACKS[to_square] & king_mask)
+        if piece == chess.KING:
+            return False
+
+        after = (occupied & ~from_mask) | chess.BB_SQUARES[to_square]
+        attacks = 0
+        if piece in (chess.BISHOP, chess.QUEEN):
+            attacks |= chess.BB_DIAG_ATTACKS[to_square][chess.BB_DIAG_MASKS[to_square] & after]
+        if piece in (chess.ROOK, chess.QUEEN):
+            attacks |= (
+                chess.BB_RANK_ATTACKS[to_square][chess.BB_RANK_MASKS[to_square] & after]
+                | chess.BB_FILE_ATTACKS[to_square][chess.BB_FILE_MASKS[to_square] & after]
+            )
+        return bool(attacks & king_mask)
+
+    return gives_check
+
+
+def _scored_moves(
+    board: chess.Board, *, checks_first: bool, first: chess.Move | None = None
+) -> list[tuple[chess.Move, int, bool]]:
+    """Return (move, capture value, gives check), ordered for likely cutoffs.
+
+    Checks then captures for the bot, captures then checks for the opponent;
+    the positional bonus breaks the remaining ties.
+    """
+    gives_check = _check_detector(board)
+    endgame = is_endgame(board)
+    ranked = [
+        (move, capture_value(board, move), gives_check(move), move_order_bonus(board, move, endgame))
+        for move in board.legal_moves
+    ]
+    if checks_first:
+        ranked.sort(key=lambda item: (item[2], item[1], item[3]), reverse=True)
+    else:
+        ranked.sort(key=lambda item: (item[1], item[2], item[3]), reverse=True)
+    scored = [(move, capture, check) for move, capture, check, _ in ranked]
+    if first is not None:
+        for index, item in enumerate(scored):
+            if item[0] == first:
+                scored.insert(0, scored.pop(index))
+                break
+    return scored
+
+
 def order_moves(
     board: chess.Board, moves: list[chess.Move], *, checks_first: bool = False
 ) -> list[chess.Move]:
     """Prioritize likely cutoffs; maximizing nodes see high captures first."""
-    def priority(move: chess.Move) -> tuple[int, int]:
-        gives_check = board.gives_check(move)
+    gives_check = _check_detector(board)
+    endgame = is_endgame(board)
+
+    def priority(move: chess.Move) -> tuple[int, int, int]:
+        check = int(gives_check(move))
         capture = capture_value(board, move)
-        return (int(gives_check), capture) if checks_first else (capture, int(gives_check))
+        bonus = move_order_bonus(board, move, endgame)
+        return (check, capture, bonus) if checks_first else (capture, check, bonus)
 
     return sorted(moves, key=priority, reverse=True)
 
@@ -43,96 +132,108 @@ def _search_material_loss(
     bot_turn: bool,
     alpha: float,
     beta: float,
-    transposition_table: dict[tuple[str, int, bool], float],
-) -> tuple[float, bool]:
+    table: TranspositionTable,
+) -> float:
+    """Net material the bot loses from here. Cutoffs are strict, so ties stay exact."""
     if depth == 0:
         if board.is_check() and not any(board.legal_moves):
-            return (math.inf if bot_turn else -math.inf), True
-        return 0, True
+            return math.inf if bot_turn else -math.inf
+        return 0
 
-    # The first four FEN fields describe all legal moves from this position.
-    position_key = " ".join(board.fen().split()[:4])
-    key = (position_key, depth, bot_turn)
-    cached = transposition_table.get(key)
-    if cached is not None:
-        return cached, True
+    # Bitboards, side to move, castling rights and en passant square.
+    key = (board._transposition_key(), depth, bot_turn)
+    hash_move = None
+    entry = table.get(key)
+    if entry is not None:
+        bound, score, hash_move = entry
+        if (
+            bound == EXACT
+            or (bound == LOWER and score > beta)
+            or (bound == UPPER and score < alpha)
+        ):
+            return score
 
-    moves = order_moves(board, list(board.legal_moves), checks_first=bot_turn)
+    moves = _scored_moves(board, checks_first=bot_turn, first=hash_move)
     if not moves:
-        if board.is_checkmate():
-            score = math.inf if bot_turn else -math.inf
-        else:
-            score = 0
-        transposition_table[key] = score
-        return score, True
+        score = (math.inf if bot_turn else -math.inf) if board.is_check() else 0
+        table[key] = (EXACT, score, None)
+        return score
 
-    exact = True
+    alpha_start, beta_start = alpha, beta
+    best_move = None
+
     if bot_turn:
-        best_loss = math.inf
-        for move in moves:
+        best = math.inf
+        for move, gain, _ in moves:
             board.push(move)
-            loss, child_exact = _search_material_loss(
-                board, depth, False, alpha, beta, transposition_table
-            )
+            loss = _search_material_loss(
+                board, depth, False, alpha + gain, beta + gain, table
+            ) - gain
             board.pop()
-            exact = exact and child_exact
+            if loss < best:
+                best, best_move = loss, move
+                beta = min(beta, best)
+                if beta < alpha:
+                    break
+    else:
+        best = -math.inf
+        for move, immediate_loss, gives_check in moves:
+            if depth == 1 and not gives_check:
+                # The bot's depth-0 reply can only score a mate, which needs a check.
+                loss = immediate_loss
+            else:
+                board.push(move)
+                loss = immediate_loss + _search_material_loss(
+                    board,
+                    depth - 1,
+                    True,
+                    alpha - immediate_loss,
+                    beta - immediate_loss,
+                    table,
+                )
+                board.pop()
+            if loss > best:
+                best, best_move = loss, move
+                alpha = max(alpha, best)
+                if alpha > beta:
+                    break
 
-            best_loss = min(best_loss, loss)
-            beta = min(beta, best_loss)
-            if beta < alpha:
-                exact = False
-                break
-        if exact:
-            transposition_table[key] = best_loss
-        return best_loss, exact
-
-    worst_loss = -math.inf
-    for move in moves:
-        immediate_loss = capture_value(board, move)
-        board.push(move)
-        loss, child_exact = _search_material_loss(
-            board,
-            depth - 1,
-            True,
-            alpha - immediate_loss,
-            beta - immediate_loss,
-            transposition_table,
-        )
-        board.pop()
-        exact = exact and child_exact
-
-        worst_loss = max(worst_loss, loss)
-        alpha = max(alpha, worst_loss)
-        if alpha > beta:
-            exact = False
-            break
-    if exact:
-        transposition_table[key] = worst_loss
-    return worst_loss, exact
+    if best < alpha_start:
+        bound = UPPER
+    elif best > beta_start:
+        bound = LOWER
+    else:
+        bound = EXACT
+    table[key] = (bound, best, best_move)
+    return best
 
 
 def choose_material_safety_move(board: chess.Board, depth: int) -> chess.Move:
-    """Minimize cumulative material lost over ``depth`` opponent replies."""
-    legal_moves = order_moves(board, list(board.legal_moves), checks_first=True)
-    best_loss = math.inf
-    safest_moves: list[chess.Move] = []
-    transposition_table: dict[tuple[str, int, bool], float] = {}
+    """Pick a safest move, preferring captures and checks."""
+    safest = safest_moves(board, depth)
+    tactical_moves = [
+        move for move in safest
+        if board.is_capture(move) or board.gives_check(move)
+    ]
+    return random.choice(tactical_moves or safest)
 
-    for move in legal_moves:
+
+def safest_moves(board: chess.Board, depth: int) -> list[chess.Move]:
+    """Moves minimizing net material lost (opponent captures minus ours) over ``depth`` replies."""
+    best_loss = math.inf
+    safest: list[chess.Move] = []
+    table: TranspositionTable = {}
+
+    for move, gain, _ in _scored_moves(board, checks_first=True):
         board.push(move)
-        loss, _ = _search_material_loss(
-            board, depth, False, -math.inf, best_loss, transposition_table
-        )
+        loss = _search_material_loss(
+            board, depth, False, -math.inf, best_loss + gain, table
+        ) - gain
         board.pop()
 
         if loss < best_loss:
             best_loss = loss
-            safest_moves = [move]
+            safest = [move]
         elif loss == best_loss:
-            safest_moves.append(move)
-
-    tactical_moves: list[chess.Move] = []
-    for move in safest_moves:
-        if board.is_capture(move) or board.gives_check(move):
-            tactical_moves.append(move)
-    return random.choice(tactical_moves or safest_moves)
+            safest.append(move)
+    return safest

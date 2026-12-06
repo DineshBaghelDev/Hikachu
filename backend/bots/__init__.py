@@ -2,6 +2,8 @@
 
 import chess
 
+from .gotham import choose_grandpa_move as choose_grandpa_gotham_move
+from .gotham import choose_move as choose_gotham_move
 from .greedy_dumbo import choose_move as choose_greedy_dumbo_move
 from .jumbo import choose_move as choose_jumbo_move
 from .random import choose_move as choose_random_move
@@ -12,6 +14,8 @@ BOT_CHOOSERS = {
     "greedy_dumbo": choose_greedy_dumbo_move,
     "smart_greedy_dumbo": choose_smart_greedy_dumbo_move,
     "jumbo": choose_jumbo_move,
+    "gotham": choose_gotham_move,
+    "grandpa_gotham": choose_grandpa_gotham_move,
 }
 
 

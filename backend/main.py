@@ -33,8 +33,8 @@ class MoveRequest(BaseModel):
 
 
 class GameCreateRequest(BaseModel):
-    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
-    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham"]
     fen: str = chess.STARTING_FEN
 
 
@@ -95,8 +95,8 @@ class PositionResponse(BaseModel):
 
 class GameResponse(BaseModel):
     id: str
-    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
-    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo"]
+    white: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham"]
+    black: Literal["human", "bot", "random", "greedy_dumbo", "smart_greedy_dumbo", "jumbo", "gotham", "grandpa_gotham"]
     created_at: str
     pgn: str
     starting_fen: str
@@ -111,8 +111,8 @@ def initialize_database() -> None:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS games (
                 id TEXT PRIMARY KEY,
-                white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo')),
-                black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo')),
+                white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham')),
+                black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham')),
                 created_at TEXT NOT NULL,
                 pgn TEXT NOT NULL
             )"""
@@ -120,13 +120,13 @@ def initialize_database() -> None:
         schema = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'games'"
         ).fetchone()
-        if schema and "'jumbo'" not in schema[0]:
+        if schema and "'grandpa_gotham'" not in schema[0]:
             connection.execute("ALTER TABLE games RENAME TO games_legacy")
             connection.execute(
                 """CREATE TABLE games (
                     id TEXT PRIMARY KEY,
-                    white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo')),
-                    black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo')),
+                    white TEXT NOT NULL CHECK (white IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham')),
+                    black TEXT NOT NULL CHECK (black IN ('human', 'bot', 'random', 'greedy_dumbo', 'smart_greedy_dumbo', 'jumbo', 'gotham', 'grandpa_gotham')),
                     created_at TEXT NOT NULL,
                     pgn TEXT NOT NULL
                 )"""
