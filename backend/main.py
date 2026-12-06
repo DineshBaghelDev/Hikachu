@@ -193,7 +193,21 @@ def game_response(row: tuple[str, str, str, str, str]) -> GameResponse:
         moves=moves,
         san_moves=san_moves,
         captures=captures,
-        position=PositionResponse.from_board(board),
+        position=adjudicated_position(board, pgn_game.headers),
+    )
+
+
+def adjudicated_position(board: chess.Board, headers: chess.pgn.Headers) -> PositionResponse:
+    """Position summary, honouring a result recorded without the board being over
+    (a tournament game stopped at the move limit)."""
+    position = PositionResponse.from_board(board)
+    recorded = headers.get("Result", "*")
+    if position.game_over or recorded == "*":
+        return position
+    reason = headers.get("Termination", "adjudication").replace("_", " ")
+    outcome = "Draw" if recorded == "1/2-1/2" else "White wins" if recorded == "1-0" else "Black wins"
+    return position.model_copy(
+        update={"game_over": True, "result": recorded, "outcome": f"{outcome} by {reason}.", "legal_moves": []}
     )
 
 
@@ -433,6 +447,58 @@ class TournamentResponse(BaseModel):
     games: list[TournamentGameResponse]
 
 
+def insert_bot_game(
+    connection: sqlite3.Connection,
+    white: str,
+    black: str,
+    starting_fen: str,
+    moves: list[str],
+    result: str,
+    termination: str,
+    event: str,
+    extra_headers: dict[str, str] | None = None,
+) -> str:
+    """Store a bot game played outside the move-by-move flow. Returns its id."""
+    board = chess.Board(starting_fen)
+    for move in moves:
+        board.push_uci(move)
+
+    game_id = str(uuid4())
+    pgn_game = chess.pgn.Game.from_board(board)
+    pgn_game.headers["Event"] = event
+    pgn_game.headers["Site"] = "Hikachu"
+    pgn_game.headers["Date"] = datetime.now(timezone.utc).strftime("%Y.%m.%d")
+    pgn_game.headers["GameId"] = game_id
+    for name, value in (extra_headers or {}).items():
+        pgn_game.headers[name] = value
+    pgn_game.headers["White"] = white.title()
+    pgn_game.headers["Black"] = black.title()
+    pgn_game.headers["Result"] = result
+    pgn_game.headers["Termination"] = termination
+    connection.execute(
+        "INSERT INTO games (id, white, black, created_at, pgn) VALUES (?, ?, ?, ?, ?)",
+        (game_id, white, black, datetime.now(timezone.utc).isoformat(), export_pgn(pgn_game)),
+    )
+    return game_id
+
+
+def save_bot_game(
+    white: str,
+    black: str,
+    starting_fen: str,
+    moves: list[str],
+    result: str,
+    termination: str,
+    event: str = "Hikachu test",
+) -> str:
+    """Store a standalone bot game, such as one played while testing a bot."""
+    initialize_database()
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        game_id = insert_bot_game(connection, white, black, starting_fen, moves, result, termination, event)
+        connection.commit()
+    return game_id
+
+
 def save_tournament_game(
     tournament_id: str, white: str, black: str, moves: list[str], result: str, termination: str
 ) -> None:
@@ -441,25 +507,9 @@ def save_tournament_game(
         row = connection.execute(
             "SELECT starting_fen FROM tournaments WHERE id = ?", (tournament_id,)
         ).fetchone()
-        board = chess.Board(row[0])
-        for move in moves:
-            board.push_uci(move)
-
-        game_id = str(uuid4())
-        pgn_game = chess.pgn.Game.from_board(board)
-        pgn_game.headers["Event"] = "Hikachu tournament"
-        pgn_game.headers["Site"] = "Hikachu"
-        pgn_game.headers["Date"] = datetime.now(timezone.utc).strftime("%Y.%m.%d")
-        pgn_game.headers["GameId"] = game_id
-        pgn_game.headers["TournamentId"] = tournament_id
-        pgn_game.headers["White"] = white.title()
-        pgn_game.headers["Black"] = black.title()
-        pgn_game.headers["Result"] = result
-        pgn_game.headers["Termination"] = termination
-
-        connection.execute(
-            "INSERT INTO games (id, white, black, created_at, pgn) VALUES (?, ?, ?, ?, ?)",
-            (game_id, white, black, datetime.now(timezone.utc).isoformat(), export_pgn(pgn_game)),
+        game_id = insert_bot_game(
+            connection, white, black, row[0], moves, result, termination,
+            "Hikachu tournament", {"TournamentId": tournament_id},
         )
         connection.execute(
             "INSERT INTO tournament_games (tournament_id, game_id, white, black, result, termination) "
