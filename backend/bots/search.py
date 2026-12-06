@@ -445,6 +445,9 @@ DELTA_MARGIN = 200  # Quiescence: skip captures that can't get within two pawns 
 LATE_PAWN_SQUARES = {chess.WHITE: chess.BB_RANK_6 | chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_3 | chess.BB_RANK_2}
 
 
+FUTILITY_DEPTH = 2
+FUTILITY_MARGIN = 150  # Per remaining ply.
+MOVE_HINT_LIMIT = 500_000
 NULL_MOVE_MIN_DEPTH = 3
 NULL_MOVE_REDUCTION = 2
 PROMOTING_RANK = {chess.WHITE: chess.BB_RANK_7, chess.BLACK: chess.BB_RANK_2}
@@ -538,8 +541,12 @@ class _TimedSearch:
         draw_score: int = 0,
         killers: bool = False,
         null_move: bool = False,
+        move_hints: dict | None = None,
+        futility: bool = False,
     ) -> None:
         self.board = board
+        self.move_hints = move_hints  # Best move per position, whatever the depth.
+        self.futility = futility
         self.use_killers = killers
         self.null_move = null_move
         self.killers: dict[int, list[chess.Move]] = {}
@@ -607,8 +614,15 @@ class _TimedSearch:
                 or (bound == UPPER and score <= alpha)
             ):
                 return score
+        if hash_move is None and self.move_hints is not None:
+            hash_move = self.move_hints.get(position)
 
         in_check = board.is_check()
+        static = None
+        if self.futility and not in_check and depth <= FUTILITY_DEPTH and abs(beta) < MATE_THRESHOLD:
+            static = self.evaluate(board, board.turn)
+            if static - FUTILITY_MARGIN * depth >= beta:
+                return static  # Far above beta: a quiet move won't drop that much.
         if (
             self.null_move and depth >= NULL_MOVE_MIN_DEPTH and not in_check
             and abs(beta) < MATE_THRESHOLD
@@ -632,8 +646,13 @@ class _TimedSearch:
 
         alpha_start = alpha
         best, best_move = -MATE_SCORE - 1, None
+        # Far below alpha near the leaves: quiet moves can't catch up.
+        hopeless = static is not None and static + FUTILITY_MARGIN * depth <= alpha
         for index, (move, capture, gives_check) in enumerate(moves):
             forcing = gives_check or (self.extend_pawn_pushes and late_pawn_push(board, move))
+            if hopeless and index and not (capture or forcing or move.promotion):
+                best = max(best, static + FUTILITY_MARGIN * depth)  # Still at most alpha: an upper bound.
+                continue
             extend = 1 if forcing and extensions < MAX_CHECK_EXTENSIONS else 0
             child_depth = depth - 1 + extend
             reduce = int(
@@ -663,6 +682,10 @@ class _TimedSearch:
 
         bound = UPPER if best <= alpha_start else LOWER if best >= beta else EXACT
         self.table[key] = (bound, _to_table(best, ply), best_move)
+        if self.move_hints is not None and best_move is not None and bound != UPPER:
+            if len(self.move_hints) > MOVE_HINT_LIMIT:
+                self.move_hints.clear()
+            self.move_hints[position] = best_move
         return best
 
     def quiesce(self, alpha: int, beta: int, ply: int, qply: int) -> int:
@@ -740,6 +763,8 @@ def timed_search(
     contempt: int = 0,
     killers: bool = False,
     null_move: bool = False,
+    move_hints: dict | None = None,
+    futility: bool = False,
 ) -> list[chess.Move]:
     """Best moves from the deepest iteration finished within ``time_limit``.
 
@@ -748,6 +773,10 @@ def timed_search(
     ``see_pruning`` skips captures that lose material in quiescence.
     ``killers`` orders quiet moves by killer and history heuristics;
     ``null_move`` prunes lines where passing still beats beta.
+    ``move_hints``: a dict the caller keeps (across moves, if it likes) of
+    the best move found in each position, tried first at any depth.
+    ``futility`` cuts nodes near the leaves that are far above beta, and
+    skips quiet moves where the position is far below alpha.
     ``contempt``: when the root side is ahead by CONTEMPT_MARGIN, a draw
     counts as that much below zero for it (it avoids repetitions); when
     behind, that much above (it welcomes them).
@@ -764,7 +793,7 @@ def timed_search(
         draw_score = -contempt if standing > CONTEMPT_MARGIN else contempt if standing < -CONTEMPT_MARGIN else 0
     search = _TimedSearch(
         board, evaluate, time.perf_counter() + time_limit, extend_pawn_pushes, see_pruning, draw_score,
-        killers, null_move,
+        killers, null_move, move_hints, futility,
     )
     last_search_info.clear()
     gives_check = _check_detector(board)

@@ -9,6 +9,7 @@ from .cousin_hunch import choose_move as choose_cousin_hunch_move
 from .granny_know_it_all import choose_move as choose_granny_know_it_all_move
 from .sister_sixth_sense import choose_move as choose_sister_sixth_sense_move
 from .great_granny_grindstone import choose_move as choose_great_granny_grindstone_move
+from .nephew_nitro import choose_move as choose_nephew_nitro_move
 from .greedy_dumbo import choose_move as choose_greedy_dumbo_move
 from .jumbo import choose_move as choose_jumbo_move
 from .random import choose_move as choose_random_move
@@ -30,6 +31,7 @@ BOT_CHOOSERS = {
     "granny_know_it_all": choose_granny_know_it_all_move,
     "sister_sixth_sense": choose_sister_sixth_sense_move,
     "great_granny_grindstone": choose_great_granny_grindstone_move,
+    "nephew_nitro": choose_nephew_nitro_move,
 }
 
 
