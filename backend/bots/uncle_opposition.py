@@ -101,7 +101,9 @@ def _placement(board: chess.Board, color: chess.Color) -> tuple[int, chess.Bitbo
     return score, attacked, by_type
 
 
-def _full_evaluate(board: chess.Board, color: chess.Color) -> int:
+def raw_score(board: chess.Board, color: chess.Color) -> tuple[float, dict]:
+    """Everything except the drawish-ending scaling, plus what was worked out
+    on the way (phase, attack maps, passed pawns) for bots that add terms."""
     phase = castlot.game_phase(board)
     advantage = material_balance(board, color)
     score = MATERIAL_WEIGHT * advantage
@@ -146,10 +148,21 @@ def _full_evaluate(board: chess.Board, color: chess.Color) -> int:
     score += knowledge.bishop_knight_mate(board, color)
     if board.occupied == board.kings | board.pawns:
         score += _pawn_ending_runners(board, color)
+    return score, {
+        "phase": phase, "own_attacks": own_attacks, "their_attacks": their_attacks,
+        "own_by_type": own_by_type, "their_by_type": their_by_type,
+        "own_passed": own_passed, "their_passed": their_passed,
+    }
 
+
+def scaled(board: chess.Board, color: chess.Color, score: float) -> int:
     if score:
         score *= knowledge.draw_scale(board, color if score > 0 else not color)
     return round(score)
+
+
+def _full_evaluate(board: chess.Board, color: chess.Color) -> int:
+    return scaled(board, color, raw_score(board, color)[0])
 
 
 def evaluate(board: chess.Board, color: chess.Color) -> int:

@@ -98,6 +98,22 @@ def _stalemated(white_king: int, black_king: int, pawn: int) -> bool:
     return True
 
 
+def opposition_win(white_king: int, black_king: int, pawn: int, white_to_move: bool) -> bool:
+    """White's king stands in front of its (non-rook) pawn, on its file or
+    next to it, and has the opposition: the Black king faces it on the same
+    file further up, an odd number of squares away, and must give way.
+    Checked against the exact KPK table: always a win."""
+    return (
+        _file(pawn) not in (0, 7)
+        and _rank(white_king) > _rank(pawn)
+        and abs(_file(white_king) - _file(pawn)) <= 1
+        and _file(black_king) == _file(white_king)
+        and _rank(black_king) > _rank(white_king)
+        and (_rank(black_king) - _rank(white_king)) % 2 == 0
+        and not white_to_move
+    )
+
+
 def _white_view(board: chess.Board, attacker: chess.Color) -> tuple[int, int, int, bool]:
     """(attacking king, defending king, pawn, attacker to move), mirrored so the attacker is White."""
     pawn = chess.lsb(board.pawns)
@@ -109,15 +125,18 @@ def _white_view(board: chess.Board, attacker: chess.Color) -> tuple[int, int, in
     return attacking_king, defending_king, pawn, board.turn == attacker
 
 
-def kpk(board: chess.Board) -> tuple[chess.Color, str, int, int, int] | None:
+def kpk(board: chess.Board, opposition: bool = False) -> tuple[chess.Color, str, int, int, int] | None:
     """For a bare king and one pawn against a king: (side with the pawn,
     verdict, attacking king, defending king, pawn), the squares mirrored so
-    the pawn moves up the board. None for other positions."""
+    the pawn moves up the board. None for other positions. With
+    ``opposition`` the opposition rule settles more positions as wins."""
     if board.occupied != board.kings | board.pawns or chess.popcount(board.pawns) != 1:
         return None
     attacker = chess.WHITE if board.pawns & board.occupied_co[chess.WHITE] else chess.BLACK
     attacking_king, defending_king, pawn, to_move = _white_view(board, attacker)
     verdict = kpk_verdict(attacking_king, defending_king, pawn, to_move)
+    if opposition and verdict == UNKNOWN and opposition_win(attacking_king, defending_king, pawn, to_move):
+        verdict = WIN
     return attacker, verdict, attacking_king, defending_king, pawn
 
 
