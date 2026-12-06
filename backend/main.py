@@ -1,7 +1,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
 from typing import Literal
@@ -10,7 +10,7 @@ from uuid import uuid4
 import chess
 import chess.pgn
 import chess.svg
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from bots import BOT_CHOOSERS, choose_move
 import tournament
@@ -111,7 +111,36 @@ class GameResponse(BaseModel):
     position: PositionResponse
 
 
+# Per-game summary kept next to the PGN so lists never have to replay games.
+SUMMARY_COLUMNS = (
+    ("result", "TEXT"),
+    ("game_over", "INTEGER"),
+    ("outcome", "TEXT"),
+    ("move_count", "INTEGER"),
+    ("event", "TEXT"),
+)
+_initialized_databases: set[Path] = set()
+
+
+def game_summary(pgn_text: str) -> tuple[str, int, str | None, int, str]:
+    """(result, game_over, outcome, move_count, event) for a stored PGN."""
+    pgn_game = chess.pgn.read_game(StringIO(pgn_text))
+    if pgn_game is None:
+        return "*", 0, None, 0, ""
+    board = pgn_game.end().board()
+    position = adjudicated_position(board, pgn_game.headers)
+    move_count = sum(1 for _ in pgn_game.mainline_moves())
+    return position.result, int(position.game_over), position.outcome, move_count, pgn_game.headers.get("Event", "")
+
+
 def initialize_database() -> None:
+    if DATABASE_PATH in _initialized_databases:
+        return
+    _initialize_database()
+    _initialized_databases.add(DATABASE_PATH)
+
+
+def _initialize_database() -> None:
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS games (
@@ -163,7 +192,32 @@ def initialize_database() -> None:
                 PRIMARY KEY (tournament_id, game_id)
             )"""
         )
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(games)")}
+        for name, column_type in SUMMARY_COLUMNS:
+            if name not in columns:
+                connection.execute(f"ALTER TABLE games ADD COLUMN {name} {column_type}")
+        connection.execute("CREATE INDEX IF NOT EXISTS games_created_at ON games (created_at)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS tournament_games_tournament ON tournament_games (tournament_id)"
+        )
+        # Fill in summaries for games stored before the columns existed.
+        missing = connection.execute("SELECT id, pgn FROM games WHERE move_count IS NULL").fetchall()
+        for game_id, pgn_text in missing:
+            connection.execute(
+                "UPDATE games SET result = ?, game_over = ?, outcome = ?, move_count = ?, event = ? WHERE id = ?",
+                (*game_summary(pgn_text), game_id),
+            )
         connection.commit()
+
+
+def insert_game_row(
+    connection: sqlite3.Connection, game_id: str, white: str, black: str, created_at: str, pgn_text: str
+) -> None:
+    connection.execute(
+        "INSERT INTO games (id, white, black, created_at, pgn, result, game_over, outcome, move_count, event) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (game_id, white, black, created_at, pgn_text, *game_summary(pgn_text)),
+    )
 
 
 def game_response(row: tuple[str, str, str, str, str]) -> GameResponse:
@@ -275,14 +329,112 @@ def starting_position(fen: str = chess.STARTING_FEN) -> PositionResponse:
     return PositionResponse.from_board(board, claim_draw=False)
 
 
+class GameSummaryResponse(BaseModel):
+    id: str
+    white: str
+    black: str
+    created_at: str
+    result: str
+    game_over: bool
+    outcome: str | None
+    move_count: int
+    event: str
+
+
+class GamePageResponse(BaseModel):
+    items: list[GameSummaryResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class AnalyticsGameResponse(BaseModel):
+    white: str
+    black: str
+    result: str
+    move_count: int
+    created_at: str
+
+
+SUMMARY_SELECT = "SELECT id, white, black, created_at, result, game_over, outcome, move_count, event FROM games"
+
+
+def summary_response(row: tuple) -> GameSummaryResponse:
+    game_id, white, black, created_at, result, game_over, outcome, move_count, event = row
+    return GameSummaryResponse(
+        id=game_id, white=white, black=black, created_at=created_at, result=result or "*",
+        game_over=bool(game_over), outcome=outcome, move_count=move_count or 0, event=event or "",
+    )
+
+
+def since(days: int | None) -> str | None:
+    if days is None:
+        return None
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
 @app.get("/api/games")
-def list_games() -> list[GameResponse]:
+def list_games(
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    status: Literal["all", "active", "finished"] = "all",
+    player: Literal["all", "human", "bot"] = "all",
+    days: int | None = Query(None, ge=1),
+    search: str = "",
+    sort: Literal["newest", "oldest", "longest"] = "newest",
+) -> GamePageResponse:
+    """One page of game summaries, filtered and sorted by the database."""
     initialize_database()
+    conditions: list[str] = []
+    params: list[object] = []
+    if status != "all":
+        conditions.append("game_over = ?")
+        params.append(1 if status == "finished" else 0)
+    if player == "human":
+        conditions.append("(white = 'human' OR black = 'human')")
+    elif player == "bot":
+        conditions.append("NOT (white = 'human' AND black = 'human')")
+    if days is not None:
+        conditions.append("created_at >= ?")
+        params.append(since(days))
+    query = search.strip().lower()
+    if query:
+        # "Grandpa Gotham" should find grandpa_gotham.
+        patterns = [f"%{query}%", f"%{query.replace(' ', '_')}%"]
+        conditions.append("(" + " OR ".join(["id LIKE ?", "white LIKE ?", "black LIKE ?"] * 2) + ")")
+        params.extend([patterns[0]] * 3 + [patterns[1]] * 3)
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    order = {
+        "newest": "created_at DESC",
+        "oldest": "created_at ASC",
+        "longest": "move_count DESC, created_at DESC",
+    }[sort]
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        total = connection.execute(f"SELECT COUNT(*) FROM games{where}", params).fetchone()[0]
         rows = connection.execute(
-            "SELECT id, white, black, created_at, pgn FROM games ORDER BY created_at DESC"
+            f"{SUMMARY_SELECT}{where} ORDER BY {order} LIMIT ? OFFSET ?", [*params, limit, offset]
         ).fetchall()
-    return [game_response(row) for row in rows]
+    return GamePageResponse(items=[summary_response(row) for row in rows], total=total, limit=limit, offset=offset)
+
+
+@app.get("/api/analytics/games")
+def analytics_games(days: int | None = Query(None, ge=1)) -> list[AnalyticsGameResponse]:
+    """Finished games with at least one bot: just what the analytics page needs."""
+    initialize_database()
+    sql = (
+        "SELECT white, black, result, move_count, created_at FROM games "
+        "WHERE game_over = 1 AND NOT (white = 'human' AND black = 'human')"
+    )
+    params: list[object] = []
+    if days is not None:
+        sql += " AND created_at >= ?"
+        params.append(since(days))
+    with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+        rows = connection.execute(sql, params).fetchall()
+    return [
+        AnalyticsGameResponse(white=white, black=black, result=result, move_count=move_count or 0, created_at=created_at)
+        for white, black, result, move_count, created_at in rows
+    ]
 
 
 @app.post("/api/games")
@@ -306,10 +458,7 @@ def create_game(game: GameCreateRequest) -> GameResponse:
     pgn_text = export_pgn(pgn_game)
 
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
-        connection.execute(
-            "INSERT INTO games (id, white, black, created_at, pgn) VALUES (?, ?, ?, ?, ?)",
-            (game_id, game.white, game.black, created_at, pgn_text),
-        )
+        insert_game_row(connection, game_id, game.white, game.black, created_at, pgn_text)
         connection.commit()
     return game_response((game_id, game.white, game.black, created_at, pgn_text))
 
@@ -349,7 +498,9 @@ def move_in_game(game_id: str, move: GameMoveRequest) -> GameResponse:
     updated_pgn = export_pgn(pgn_game)
     with closing(sqlite3.connect(DATABASE_PATH)) as connection:
         connection.execute(
-            "UPDATE games SET pgn = ? WHERE id = ?", (updated_pgn, game_id)
+            "UPDATE games SET pgn = ?, result = ?, game_over = ?, outcome = ?, move_count = ?, event = ? "
+            "WHERE id = ?",
+            (updated_pgn, *game_summary(updated_pgn), game_id),
         )
         connection.commit()
     return game_response((game_id, white, black, created_at, updated_pgn))
@@ -477,9 +628,8 @@ def insert_bot_game(
     pgn_game.headers["Black"] = black.title()
     pgn_game.headers["Result"] = result
     pgn_game.headers["Termination"] = termination
-    connection.execute(
-        "INSERT INTO games (id, white, black, created_at, pgn) VALUES (?, ?, ?, ?, ?)",
-        (game_id, white, black, datetime.now(timezone.utc).isoformat(), export_pgn(pgn_game)),
+    insert_game_row(
+        connection, game_id, white, black, datetime.now(timezone.utc).isoformat(), export_pgn(pgn_game)
     )
     return game_id
 
@@ -521,11 +671,14 @@ def save_tournament_game(
         connection.commit()
 
 
-def tournament_response(connection: sqlite3.Connection, row: tuple) -> TournamentResponse:
+def tournament_response(
+    connection: sqlite3.Connection, row: tuple, include_games: bool = True
+) -> TournamentResponse:
+    """Standings always; the game list only when asked (the detail view)."""
     tournament_id, created_at, participants_json, starting_fen, total_games = row
     participants = json.loads(participants_json)
     games = connection.execute(
-        "SELECT tg.game_id, tg.white, tg.black, tg.result, tg.termination, g.pgn "
+        "SELECT tg.game_id, tg.white, tg.black, tg.result, tg.termination, g.move_count "
         "FROM tournament_games tg JOIN games g ON g.id = tg.game_id "
         "WHERE tg.tournament_id = ? ORDER BY g.created_at",
         (tournament_id,),
@@ -537,10 +690,6 @@ def tournament_response(connection: sqlite3.Connection, row: tuple) -> Tournamen
         status = "running"
     else:
         status = "interrupted"  # The server restarted before every game finished.
-
-    def move_count(pgn_text: str) -> int:
-        game = chess.pgn.read_game(StringIO(pgn_text))
-        return sum(1 for _ in game.mainline_moves()) if game else 0
 
     return TournamentResponse(
         id=tournament_id,
@@ -559,10 +708,10 @@ def tournament_response(connection: sqlite3.Connection, row: tuple) -> Tournamen
         games=[
             TournamentGameResponse(
                 game_id=game_id, white=white, black=black, result=result,
-                termination=termination, moves=move_count(pgn_text),
+                termination=termination, moves=move_count or 0,
             )
-            for game_id, white, black, result, termination, pgn_text in games
-        ],
+            for game_id, white, black, result, termination, move_count in games
+        ] if include_games else [],
     )
 
 
@@ -607,7 +756,7 @@ def list_tournaments() -> list[TournamentResponse]:
             "SELECT id, created_at, participants, starting_fen, total_games "
             "FROM tournaments ORDER BY created_at DESC"
         ).fetchall()
-        return [tournament_response(connection, row) for row in rows]
+        return [tournament_response(connection, row, include_games=False) for row in rows]
 
 
 @app.get("/api/tournaments/{tournament_id}")
